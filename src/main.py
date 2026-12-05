@@ -25,6 +25,7 @@ from models.local_office_web_session_store import LocalOfficeWebSessionStore
 from models.navigator import DEFAULT_NAVIGATOR_DATA, NavigatorManager
 from models.remote_connection_settings import RemoteConnectionSettings
 from models.remote_mount_settings import RemoteMountSettings
+from services.file_actions import LocalFileOperationCoordinator
 from widgets.settings_dialog import SettingsDialog
 from single_application import SingleApplication
 from widgets.group_workspace_widget import GroupWorkspaceWidget
@@ -51,6 +52,7 @@ class MainWindow(QMainWindow):
         self.remote_mount_settings = None
         self.remote_drive_controller = None
         self.local_office_web_session_store = None
+        self.local_file_operation_coordinator = LocalFileOperationCoordinator()
         self.initialize_storage_paths()
         self.editor_settings = EditorSettings(self.editor_settings_path)
         self.remote_connection_settings = RemoteConnectionSettings(self.remote_connections_path, self.legacy_remote_drives_path)
@@ -198,6 +200,7 @@ class MainWindow(QMainWindow):
             editor_settings=self.editor_settings,
             remote_drive_controller=self.remote_drive_controller,
             local_office_web_session_store=self.local_office_web_session_store,
+            local_file_operation_coordinator=self.local_file_operation_coordinator,
         )
         self.group_controller.initialize_existing_groups()
 

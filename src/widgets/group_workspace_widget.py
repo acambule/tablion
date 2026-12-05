@@ -20,6 +20,7 @@ class GroupWorkspaceWidget(QWidget):
         editor_settings: Optional[EditorSettings] = None,
         remote_drive_controller=None,
         local_office_web_session_store=None,
+        local_file_operation_coordinator=None,
     ):
         super().__init__(parent)
         self.widget = self
@@ -31,6 +32,7 @@ class GroupWorkspaceWidget(QWidget):
         self._editor_settings = editor_settings
         self._remote_drive_controller = remote_drive_controller
         self._local_office_web_session_store = local_office_web_session_store
+        self._local_file_operation_coordinator = local_file_operation_coordinator
         self._panes = {}
 
         self._layout = QVBoxLayout(self)
@@ -54,6 +56,7 @@ class GroupWorkspaceWidget(QWidget):
             editor_settings=self._editor_settings,
             remote_drive_controller=self._remote_drive_controller,
             local_office_web_session_store=self._local_office_web_session_store,
+            local_file_operation_coordinator=self._local_file_operation_coordinator,
         )
         pane.widget.setParent(None)
         pane.widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)

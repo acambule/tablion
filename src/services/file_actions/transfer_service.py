@@ -23,6 +23,40 @@ class DuplicateExecutionResult:
 
 
 class TransferService:
+    def _move_target_is_same_or_descendant(self, source_path: Path, target_directory: Path) -> bool:
+        try:
+            resolved_source = source_path.resolve()
+            resolved_target_dir = target_directory.resolve()
+        except OSError:
+            return False
+
+        target_path = resolved_target_dir / resolved_source.name
+        if target_path == resolved_source:
+            return True
+        if not resolved_source.is_dir():
+            return False
+
+        try:
+            return target_path.is_relative_to(resolved_source)
+        except AttributeError:
+            source_parts = resolved_source.parts
+            target_parts = target_path.parts
+            return len(target_parts) >= len(source_parts) and target_parts[: len(source_parts)] == source_parts
+
+    def can_drop_local_paths(self, source_paths, target_directory, operation) -> bool:
+        target_dir = Path(target_directory)
+        if not target_dir.exists():
+            return False
+
+        for source in source_paths:
+            source_path = Path(source)
+            if not source_path.exists():
+                continue
+            if operation == "move" and self._move_target_is_same_or_descendant(source_path, target_dir):
+                continue
+            return True
+        return False
+
     def build_clipboard_mime_data(self, source_paths: list[str], *, path_mime_type: str, operation_mime_type: str, operation: str) -> QMimeData:
         mime_data = QMimeData()
         mime_data.setUrls([QUrl.fromLocalFile(path) for path in source_paths])
@@ -153,7 +187,7 @@ class TransferService:
 
             if operation == "move":
                 try:
-                    if target_path.resolve() == source_path.resolve():
+                    if self._move_target_is_same_or_descendant(source_path, target_dir):
                         continue
                 except OSError:
                     pass
@@ -189,19 +223,29 @@ class TransferService:
             counter += 1
         return candidate
 
-    def duplicate_paths(self, source_paths, *, file_operations) -> DuplicateExecutionResult:
-        result = DuplicateExecutionResult()
-
+    def build_duplicate_tasks(self, source_paths) -> list[FileTransferTask]:
+        tasks: list[FileTransferTask] = []
         for source in source_paths:
             source_path = Path(source)
             if not source_path.exists():
                 continue
+            duplicate_target = self.build_next_duplicate_path(source_path, source_path.parent)
+            tasks.append(
+                FileTransferTask(
+                    source_path=str(source_path),
+                    target_path=str(duplicate_target),
+                    name=source_path.name,
+                )
+            )
+        return tasks
 
-            target_dir = source_path.parent
-            duplicate_target = self.build_next_duplicate_path(source_path, target_dir)
+    def duplicate_paths(self, source_paths, *, file_operations) -> DuplicateExecutionResult:
+        result = DuplicateExecutionResult()
+
+        for task in self.build_duplicate_tasks(source_paths):
             try:
-                file_operations.copy(source_path, duplicate_target, overwrite=False)
-                result.duplicated_paths.append(str(duplicate_target))
+                file_operations.copy(task.source_path, task.target_path, overwrite=False)
+                result.duplicated_paths.append(task.target_path)
             except (FileExistsError, FileNotFoundError, OSError, ValueError):
                 continue
 

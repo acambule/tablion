@@ -5,7 +5,7 @@ from services.file_actions.creation_service import CreationService
 from services.file_actions.delete_service import DeleteExecutionResult, DeleteService
 from services.file_actions.drop_service import DropContext, DropService
 from services.file_actions.drop_ui_service import DropUiService
-from services.file_actions.file_operation_service import FileOperationService, FileOperationSummary, FileOperationWorker
+from services.file_actions.file_operation_service import FileOperationService, FileOperationSummary, FileOperationWorker, LocalFileOperationCoordinator
 from services.file_actions.link_service import LinkService
 from services.file_actions.open_service import OpenService
 from services.file_actions.trash_restore_service import RestoreExecutionResult, TrashRestoreService
@@ -27,6 +27,7 @@ __all__ = [
     "FileOperationWorker",
     "FileTransferTask",
     "LinkService",
+    "LocalFileOperationCoordinator",
     "OpenService",
     "RestoreExecutionResult",
     "TransferService",

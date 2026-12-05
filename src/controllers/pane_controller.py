@@ -36,6 +36,8 @@ from services.file_actions import (
     DropUiService,
     FileOperationService,
     FileOperationWorker,
+    FileTransferTask,
+    LocalFileOperationCoordinator,
     LinkService,
     OpenService,
     TransferService,
@@ -250,6 +252,7 @@ class PaneController(QObject):
         editor_settings=None,
         remote_drive_controller: RemoteDriveController | None = None,
         local_office_web_session_store=None,
+        local_file_operation_coordinator: LocalFileOperationCoordinator | None = None,
     ):
         super().__init__(parent)
         loader = QUiLoader()
@@ -281,6 +284,7 @@ class PaneController(QObject):
         self._ark_drop_service = ArkDropService()
         self._creation_service = CreationService()
         self._file_operation_service = FileOperationService()
+        self._local_file_operation_coordinator = local_file_operation_coordinator or LocalFileOperationCoordinator()
         self._drop_service = DropService()
         self._drop_ui_service = DropUiService()
         self._link_service = LinkService()
@@ -337,6 +341,7 @@ class PaneController(QObject):
         self.current_location = PaneLocation(kind="local", path=self.current_directory)
         self.filetree_view_mode = "details"
         self._pending_root_path = None
+        self._pending_root_generation = 0
         self._pending_created_item_path = None
         self._drop_target_index = QModelIndex()
         self._drop_target_is_root = False
@@ -350,11 +355,13 @@ class PaneController(QObject):
         self._file_operation_worker = None
         self._file_operation_progress_dialog = None
         self._pending_file_operation = None
+        self._file_operation_result_handled = False
         self._search_thread = None
         self._search_worker = None
         self._ark_drop_watchers = set()
         self._dispose_prepared = False
         self._directory_loaded_handler = None
+        self._view_state_generation = 0
         configured_columns = getattr(self._editor_settings, "visible_file_tree_columns", [0, 1, 2, 3])
         self._visible_tree_columns = self._normalize_visible_tree_columns(configured_columns)
 
@@ -601,6 +608,9 @@ class PaneController(QObject):
                     self.optimize_columns()
                 return
 
+            if self._pending_root_generation != self._view_state_generation:
+                return
+
             requested = QDir.cleanPath(self._pending_root_path)
             loaded = QDir.cleanPath(path)
             if loaded != requested:
@@ -616,10 +626,20 @@ class PaneController(QObject):
 
             self.apply_pending_restore_state()
             self._pending_root_path = None
+            self._pending_root_generation = self._view_state_generation
             self.apply_current_sort()
             self.optimize_columns()
         except RuntimeError:
             return
+
+    def _advance_view_state_generation(self) -> int:
+        self._view_state_generation += 1
+        return self._view_state_generation
+
+    def _run_for_view_state_generation(self, generation: int, callback) -> None:
+        if self._dispose_prepared or generation != self._view_state_generation:
+            return
+        callback()
 
     def _edit_index_if_alive(self, view, index):
         if self._dispose_prepared or view is None:
@@ -1600,6 +1620,7 @@ class PaneController(QObject):
                     event.source(),
                     source_paths=source_paths,
                     target_dir=target_dir,
+                    drop_action=drop_action,
                 ):
                     event.setDropAction(drop_action)
                     self.update_drop_target_visual(event.position().toPoint(), drop_action)
@@ -1626,6 +1647,7 @@ class PaneController(QObject):
                     event.source(),
                     source_paths=source_paths,
                     target_dir=target_dir,
+                    drop_action=drop_action,
                 ):
                     event.setDropAction(drop_action)
                     self.update_drop_target_visual(event.position().toPoint(), drop_action)
@@ -2644,13 +2666,22 @@ class PaneController(QObject):
 
     def resolve_drop_target_directory(self, pos=None, source_view=None):
         current_path = self.current_location.path
+        preferred_index = self._drop_target_index if self._drop_target_index.isValid() else None
         if source_view is self.icon_view and self.icon_view_adapter is not None:
-            return self.icon_view_adapter.resolve_drop_target_directory(pos, current_path)
+            return self.icon_view_adapter.resolve_drop_target_directory(
+                pos,
+                current_path,
+                preferred_index=preferred_index,
+            )
 
         adapter = self.active_view_adapter()
         if adapter is None:
             return QDir.cleanPath(current_path)
-        return adapter.resolve_drop_target_directory(pos, current_path)
+        return adapter.resolve_drop_target_directory(
+            pos,
+            current_path,
+            preferred_index=preferred_index,
+        )
 
     def _build_file_operation_tasks(self, source_paths, target_directory, operation):
         normalized_sources = [QDir.cleanPath(str(source)) for source in source_paths]
@@ -2660,19 +2691,10 @@ class PaneController(QObject):
             normalized_target,
             operation,
         )
-        return [
-            FileOperationTask(task.source_path, task.target_path, task.name)
-            for task in tasks
-        ]
+        return tasks
 
     def _cleanup_file_operation_state(self):
-        if self._file_operation_progress_dialog is not None:
-            try:
-                self._file_operation_progress_dialog.close()
-            except RuntimeError:
-                pass
-            self._file_operation_progress_dialog.deleteLater()
-            self._file_operation_progress_dialog = None
+        self._close_file_operation_progress_dialog()
 
         if self._file_operation_thread is not None and not self._file_operation_thread.isRunning():
             self._file_operation_thread.deleteLater()
@@ -2680,6 +2702,27 @@ class PaneController(QObject):
 
         self._file_operation_worker = None
         self._pending_file_operation = None
+        self._file_operation_result_handled = False
+        self._local_file_operation_coordinator.release(self)
+
+    def _finalize_file_operation_state_if_ready(self):
+        """Gibt den globalen Operationsslot erst nach Thread und Ergebnis frei."""
+        if self._file_operation_thread is not None or not self._file_operation_result_handled:
+            return
+
+        self._file_operation_worker = None
+        self._pending_file_operation = None
+        self._file_operation_result_handled = False
+        self._local_file_operation_coordinator.release(self)
+
+    def _close_file_operation_progress_dialog(self):
+        if self._file_operation_progress_dialog is not None:
+            try:
+                self._file_operation_progress_dialog.close()
+            except RuntimeError:
+                pass
+            self._file_operation_progress_dialog.deleteLater()
+            self._file_operation_progress_dialog = None
 
     def _stop_file_operation_thread(self, wait_forever=False):
         thread = self._file_operation_thread
@@ -2704,6 +2747,11 @@ class PaneController(QObject):
         dialog.setLabelText(label)
 
     def _on_file_operation_finished(self, result):
+        if self._dispose_prepared:
+            self._file_operation_result_handled = True
+            self._finalize_file_operation_state_if_ready()
+            return
+
         metadata = self._pending_file_operation or {}
         dialog = self._file_operation_progress_dialog
         if dialog is not None:
@@ -2713,10 +2761,28 @@ class PaneController(QObject):
         error_messages = list(result.get("errors", []) or [])
         operation = result.get("operation", metadata.get("operation", "copy"))
 
-        self._cleanup_file_operation_state()
+        # Der Thread läuft zu diesem Zeitpunkt noch aus. Seine Referenz darf erst
+        # im finished-Signal des QThread freigegeben werden.
+        self._close_file_operation_progress_dialog()
 
         if completed_count > 0:
-            self.refresh_current_directory(preserve_focus=True)
+            permanent_delete = bool(metadata.get("permanent_delete", False))
+            if operation == "delete":
+                for view in (self.tree_view, self.icon_view):
+                    if view is None:
+                        continue
+                    view.clearSelection()
+                    view.setCurrentIndex(QModelIndex())
+
+                deleted_paths = set(metadata.get("affected_paths", []))
+                if deleted_paths & self._cut_paths:
+                    self._cut_paths -= deleted_paths
+                    self.update_cut_visual_state()
+
+            self.refresh_current_directory(
+                preserve_focus=True,
+                force_rescan=operation in {"move", "delete"},
+            )
             self.optimize_columns()
             self.filesystemMutationCommitted.emit()
 
@@ -2726,23 +2792,73 @@ class PaneController(QObject):
                 self.clear_cut_state()
 
             self.show_operation_feedback(
-                self._file_operation_service.success_feedback(operation, completed_count)
+                self._file_operation_service.success_feedback(
+                    operation,
+                    completed_count,
+                    permanent_delete=permanent_delete,
+                )
             )
 
         if error_messages:
             QMessageBox.warning(
                 self.widget,
-                app_tr("PaneController", "Dateioperation unvollständig"),
+                (
+                    app_tr("PaneController", "Löschen fehlgeschlagen")
+                    if operation == "delete"
+                    else app_tr("PaneController", "Dateioperation unvollständig")
+                ),
                 error_messages[0],
             )
 
+        self._file_operation_result_handled = True
+        self._finalize_file_operation_state_if_ready()
+
+    def _on_file_operation_thread_finished(self):
+        thread = self._file_operation_thread
+        if thread is not None:
+            try:
+                thread.deleteLater()
+            except RuntimeError:
+                pass
+        self._file_operation_thread = None
+        self._finalize_file_operation_state_if_ready()
+
     def _start_file_operation(self, source_paths, target_directory, operation, clear_clipboard_on_success=False):
+        tasks = self._build_file_operation_tasks(source_paths, target_directory, operation)
+        return self._start_file_operation_tasks(
+            tasks,
+            operation,
+            target_directory,
+            clear_clipboard_on_success=clear_clipboard_on_success,
+        )
+
+    def _start_file_operation_tasks(
+        self,
+        tasks,
+        operation,
+        target_directory="",
+        *,
+        clear_clipboard_on_success=False,
+        permanent_delete=False,
+        affected_paths=None,
+    ):
         if self._file_operation_thread is not None:
             self.show_operation_feedback(app_tr("PaneController", "Dateioperation bereits aktiv"))
             return False
 
-        tasks = self._build_file_operation_tasks(source_paths, target_directory, operation)
         if not tasks:
+            self.show_operation_feedback(
+                app_tr(
+                    "PaneController",
+                    "Keine Elemente verarbeitet: Quelle fehlt, Ziel existiert bereits oder das Ziel ist ungültig",
+                )
+            )
+            return False
+
+        if not self._local_file_operation_coordinator.try_acquire(self):
+            self.show_operation_feedback(
+                app_tr("PaneController", "Eine lokale Dateioperation läuft bereits in einem anderen Pane")
+            )
             return False
 
         destination_name = Path(QDir.cleanPath(target_directory)).name or QDir.cleanPath(target_directory)
@@ -2752,7 +2868,10 @@ class PaneController(QObject):
         self._pending_file_operation = {
             "operation": operation,
             "clear_clipboard_on_success": clear_clipboard_on_success,
+            "permanent_delete": permanent_delete,
+            "affected_paths": list(affected_paths or []),
         }
+        self._file_operation_result_handled = False
 
         self._file_operation_progress_dialog = QProgressDialog(self.widget)
         self._file_operation_progress_dialog.setWindowTitle(dialog_title)
@@ -2769,13 +2888,19 @@ class PaneController(QObject):
         self._file_operation_progress_dialog.show()
 
         self._file_operation_thread = QThread(self)
-        self._file_operation_worker = FileOperationWorker(self.file_operations, operation, tasks)
+        self._file_operation_worker = FileOperationWorker(
+            self.file_operations,
+            operation,
+            tasks,
+            permanent_delete=permanent_delete,
+        )
         self._file_operation_worker.moveToThread(self._file_operation_thread)
         self._file_operation_thread.started.connect(self._file_operation_worker.run)
         self._file_operation_worker.progressChanged.connect(self._on_file_operation_progress)
         self._file_operation_worker.finished.connect(self._on_file_operation_finished)
         self._file_operation_worker.finished.connect(self._file_operation_thread.quit)
         self._file_operation_thread.finished.connect(self._file_operation_worker.deleteLater)
+        self._file_operation_thread.finished.connect(self._on_file_operation_thread_finished)
         self._file_operation_thread.start()
         return True
 
@@ -2812,21 +2937,8 @@ class PaneController(QObject):
             return False
 
         clean_sources = [QDir.cleanPath(str(source)) for source in source_paths]
-        duplicate_result = self._transfer_service.duplicate_paths(
-            clean_sources,
-            file_operations=self.file_operations,
-        )
-        changes_applied = bool(duplicate_result.duplicated_paths)
-
-        if changes_applied:
-            self.refresh_current_directory(preserve_focus=True)
-            self.filesystemMutationCommitted.emit()
-            self.optimize_columns()
-            self.show_operation_feedback(
-                self._transfer_service.duplicate_feedback(len(duplicate_result.duplicated_paths))
-            )
-
-        return changes_applied
+        tasks = self._transfer_service.build_duplicate_tasks(clean_sources)
+        return self._start_file_operation_tasks(tasks, "duplicate", self.current_location.path)
 
     def move_paths_to_directory(self, source_paths, target_directory):
         return self._start_file_operation(source_paths, target_directory, "move")
@@ -2876,45 +2988,17 @@ class PaneController(QObject):
         if not confirmed:
             return
 
-        delete_result = self._delete_service.execute(
-            existing_selected,
-            permanent=permanent,
-            file_operations=self.file_operations,
+        tasks = [
+            FileTransferTask(source_path=path, target_path="", name=Path(path).name or path)
+            for path in existing_selected
+        ]
+        return self._start_file_operation_tasks(
+            tasks,
+            "delete",
+            self.current_location.path,
+            permanent_delete=permanent,
+            affected_paths=existing_selected,
         )
-        changes_applied = bool(delete_result.deleted_paths)
-
-        if changes_applied:
-            for view in (self.tree_view, self.icon_view):
-                if view is None:
-                    continue
-                view.clearSelection()
-                view.setCurrentIndex(QModelIndex())
-
-            deleted_set = set(existing_selected)
-            if deleted_set & self._cut_paths:
-                self._cut_paths -= deleted_set
-                self.update_cut_visual_state()
-
-            self.refresh_current_directory(force_rescan=True)
-            self.filesystemMutationCommitted.emit()
-            action_text = (
-                app_tr("PaneController", "dauerhaft gelöscht")
-                if permanent
-                else app_tr("PaneController", "in den Papierkorb verschoben")
-            )
-            self.show_operation_feedback(
-                app_tr("PaneController", "{count} Element(e) {action}").format(
-                    count=len(delete_result.deleted_paths),
-                    action=action_text,
-                )
-            )
-
-        if delete_result.errors:
-            QMessageBox.warning(
-                self.widget,
-                app_tr("PaneController", "Löschen fehlgeschlagen"),
-                delete_result.errors[0],
-            )
 
     def _delete_selected_remote_paths(self):
         locations = self._selected_remote_locations()
@@ -3525,7 +3609,7 @@ class PaneController(QObject):
         )
         return context.payload.local_paths, context.target_dir
 
-    def can_accept_tree_drop(self, mime_data, pos, source_widget=None, source_paths=None, target_dir=None):
+    def can_accept_tree_drop(self, mime_data, pos, source_widget=None, source_paths=None, target_dir=None, drop_action=None):
         if source_paths is None or target_dir is None:
             context = self._drop_target_service.resolve_context(
                 mime_data,
@@ -3555,6 +3639,19 @@ class PaneController(QObject):
             )
         if context.payload.is_empty:
             self.clear_drop_target_visual()
+            return False
+        if (
+            drop_action == Qt.DropAction.MoveAction
+            and self.current_location is not None
+            and self.current_location.is_local
+            and context.payload.has_local_paths
+            and not context.payload.has_remote_locations
+            and not self._transfer_service.can_drop_local_paths(
+                context.payload.local_paths,
+                context.target_dir,
+                "move",
+            )
+        ):
             return False
         return self._drop_target_service.can_accept_drop(context, current_location=self.current_location)
 
@@ -3722,6 +3819,22 @@ class PaneController(QObject):
                 ),
                 target_dir=target_dir,
             )
+        if (
+            drop_action == Qt.DropAction.MoveAction
+            and self.current_location is not None
+            and self.current_location.is_local
+            and context.payload.has_local_paths
+            and not context.payload.has_remote_locations
+            and not self._transfer_service.can_drop_local_paths(
+                context.payload.local_paths,
+                context.target_dir,
+                "move",
+            )
+        ):
+            self.show_operation_feedback(
+                app_tr("PaneController", "Ungültiges Verschieben in denselben oder einen untergeordneten Ordner")
+            )
+            return False
         return self._drop_execution_service.execute_drop(
             context=context,
             current_location=self.current_location,
@@ -4211,9 +4324,10 @@ class PaneController(QObject):
         state.title = self._navigation_service.display_name_for_location(state.location)
         self.navigate_to(state.location, push_history=push_history)
 
+        generation = self._view_state_generation
         self._selection_restore_service.remember(state.selected_paths, state.scroll_value)
-        QTimer.singleShot(0, self.apply_pending_restore_state)
-        QTimer.singleShot(0, self.optimize_columns)
+        QTimer.singleShot(0, lambda: self._run_for_view_state_generation(generation, self.apply_pending_restore_state))
+        QTimer.singleShot(0, lambda: self._run_for_view_state_generation(generation, self.optimize_columns))
 
     def apply_pending_restore_state(self):
         if self._dispose_prepared:
@@ -4268,6 +4382,7 @@ class PaneController(QObject):
         if location is None:
             return
         target_path = location.path
+        generation = self._advance_view_state_generation()
 
         if self.view_stack is not None and self.search_results_view is not None:
             if self.view_stack.currentWidget() is self.search_results_view:
@@ -4317,6 +4432,7 @@ class PaneController(QObject):
 
         if location.is_remote:
             self._pending_root_path = None
+            self._pending_root_generation = generation
             if not self._remote_action_allowed(announce=True):
                 return
             try:
@@ -4363,6 +4479,7 @@ class PaneController(QObject):
             view.setDropIndicatorShown(True)
             view.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self._pending_root_path = target_path
+        self._pending_root_generation = generation
         root_index = self.model.setRootPath(target_path)
         index = root_index if root_index.isValid() else self.model.index(target_path)
         index = self._browser_index_from_source(index)
@@ -4644,12 +4761,13 @@ class PaneController(QObject):
             except RuntimeError:
                 pass
         self.navigate_to(self.current_location, push_history=False)
+        generation = self._view_state_generation
         self.apply_current_sort()
         self.force_resort()
-        QTimer.singleShot(150, self.apply_current_sort)
-        QTimer.singleShot(200, self.force_resort)
+        QTimer.singleShot(150, lambda: self._run_for_view_state_generation(generation, self.apply_current_sort))
+        QTimer.singleShot(200, lambda: self._run_for_view_state_generation(generation, self.force_resort))
         if should_restore_focus:
-            QTimer.singleShot(0, self._restore_active_view_focus_if_alive)
+            QTimer.singleShot(0, lambda: self._run_for_view_state_generation(generation, self._restore_active_view_focus_if_alive))
 
     def get_active_tab_state(self):
         if self.active_tab_index < 0 or self.active_tab_index >= len(self.tab_states):

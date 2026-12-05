@@ -76,14 +76,22 @@ class IconViewAdapter:
 
         return list(dict.fromkeys(paths))
 
-    def resolve_drop_target_directory(self, pos, current_directory):
-        if pos is None:
-            index = self.icon_view.currentIndex()
-        else:
-            index = self.icon_view.indexAt(pos)
+    def resolve_drop_target_directory(self, pos, current_directory, preferred_index=None):
+        model = self._model()
+        index = QModelIndex()
+        if preferred_index is not None and preferred_index.isValid():
+            try:
+                if preferred_index.model() is model:
+                    index = preferred_index
+            except RuntimeError:
+                index = QModelIndex()
+        if not index.isValid():
+            if pos is None:
+                index = self.icon_view.currentIndex()
+            else:
+                index = self.icon_view.indexAt(pos)
 
         if index.isValid():
-            model = self._model()
             if not hasattr(model, "filePath") or not hasattr(model, "isDir"):
                 return QDir.cleanPath(current_directory)
             target_path = QDir.cleanPath(model.filePath(index))

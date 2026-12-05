@@ -28,6 +28,7 @@ class GroupController:
         editor_settings: Optional[EditorSettings] = None,
         remote_drive_controller=None,
         local_office_web_session_store=None,
+        local_file_operation_coordinator=None,
     ):
         self.group_tabs = group_tabs
         self.model = model
@@ -41,6 +42,7 @@ class GroupController:
         self.editor_settings = editor_settings
         self.remote_drive_controller = remote_drive_controller
         self.local_office_web_session_store = local_office_web_session_store
+        self.local_file_operation_coordinator = local_file_operation_coordinator
 
         self.group_panes_by_page = {}
 
@@ -86,6 +88,7 @@ class GroupController:
                 editor_settings=self.editor_settings,
                 remote_drive_controller=self.remote_drive_controller,
                 local_office_web_session_store=self.local_office_web_session_store,
+                local_file_operation_coordinator=self.local_file_operation_coordinator,
             )
             pane_controller.widget.setParent(None)
             pane_controller.widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -103,6 +106,7 @@ class GroupController:
             editor_settings=self.editor_settings,
             remote_drive_controller=self.remote_drive_controller,
             local_office_web_session_store=self.local_office_web_session_store,
+            local_file_operation_coordinator=self.local_file_operation_coordinator,
         )
         pane_controller.widget.setParent(None)
         pane_controller.widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)

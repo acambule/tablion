@@ -60,5 +60,5 @@ install -D -m 644 %{SOURCE1} %{buildroot}%{_datadir}/applications/tablion.deskto
 %{_prefix}/resources/translations/*.qm
 
 %changelog
-* Thu Jun 18 2026 Antonio Cambule <dev@cambule.info> - 0.9.8-0
+* Thu Sep 10 2026 Antonio Cambule <dev@cambule.info> - 0.9.12-1
 - Automatisch aktualisiert
