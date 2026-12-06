@@ -3,5 +3,11 @@
   "task.failed": "Hintergrundaufgabe fehlgeschlagen: {reason}",
   "task.panicked": "Hintergrundaufgabe abgestürzt: {reason}",
   "task.timed_out": "Eine Hintergrundaufgabe hat nicht rechtzeitig geantwortet und wurde aufgegeben.",
-  "task.rejected": "Eine Hintergrundaufgabe wurde nicht gestartet: {reason}"
+  "task.rejected": "Eine Hintergrundaufgabe wurde nicht gestartet: {reason}",
+  "panel.files": "Dateien",
+  "command.nav.back": "Zurück",
+  "command.nav.forward": "Vorwärts",
+  "command.nav.up": "Nach oben",
+  "command.view.refresh": "Neu laden",
+  "command.view.hidden": "Versteckte Dateien anzeigen"
 }

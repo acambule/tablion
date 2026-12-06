@@ -137,6 +137,14 @@ impl Fs {
         }
     }
 
+    /// Cancels every running request, for example when the view moves to another folder. The
+    /// ends arrive as [`End::Cancelled`].
+    pub fn cancel_all(&mut self) {
+        for (_, handle) in self.current.drain() {
+            handle.cancel();
+        }
+    }
+
     /// Whether a request for the folder is running.
     pub fn is_loading(&self, path: &Path) -> bool {
         self.current.get(path).is_some_and(|h| !h.is_finished())

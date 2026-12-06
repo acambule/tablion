@@ -9,6 +9,7 @@ mod application;
 mod context;
 mod diagnostics;
 mod dialogs;
+mod fonts;
 mod frame;
 mod module;
 mod run;

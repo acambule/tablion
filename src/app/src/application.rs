@@ -1,10 +1,39 @@
 //! Tablion: the application on top of the kit.
 
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use kit_app::{Application, Catalogs, Context, eframe, egui, tf};
-use kit_tasks::{Event, Outcome, Tasks};
+use kit_app::menu::{Menu, MenuItem};
+use kit_app::{
+    Application, Catalogs, CommandDef, Container, Context, PanelId, PanelKind, PanelSpec, eframe,
+    egui, tf,
+};
+use kit_fileops::FsError;
+use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
+use serde_json::{Value, json};
+
+use crate::pane::{Pane, PaneEvent};
+
+/// The one tab with files until groups and tabs exist (phase 3).
+const FILES: &str = "files";
+
+const COMMANDS: &[CommandDef] = &[
+    CommandDef::new("nav.back", "view"),
+    CommandDef::new("nav.forward", "view"),
+    CommandDef::new("nav.up", "view"),
+    CommandDef::new("view.refresh", "view"),
+    CommandDef::new("view.hidden", "view").toggle(),
+];
+
+const KEYS: &str = r#"[
+  { "key": "alt+left",  "command": "nav.back" },
+  { "key": "alt+right", "command": "nav.forward" },
+  { "key": "alt+up",    "command": "nav.up" },
+  { "key": "backspace", "command": "nav.back", "when": "filesFocus" },
+  { "key": "f5",        "command": "view.refresh" },
+  { "key": "ctrl+h",    "command": "view.hidden" }
+]"#;
 
 /// Events handled per frame at most, so that a flood of reports cannot stall the window.
 const EVENTS_PER_FRAME: usize = 200;
@@ -20,10 +49,19 @@ pub struct Tablion {
     pub tasks: Tasks<Report>,
     /// The egui context, known once the window exists; background threads wake the window by it.
     window: Arc<OnceLock<egui::Context>>,
+    /// The file pane, made with the first frame.
+    pane: Option<Pane>,
+    /// The folder the command line names.
+    argument: Option<PathBuf>,
+    /// A folder from the last session, used when the command line names none.
+    restored: Option<PathBuf>,
+    restored_hidden: bool,
 }
 
 impl Default for Tablion {
     fn default() -> Self {
+        // The texts of the file table; the application brings no module that would.
+        kit_fileview::register_catalogs();
         let window: Arc<OnceLock<egui::Context>> = Arc::default();
         let wake = window.clone();
         Self {
@@ -33,6 +71,10 @@ impl Default for Tablion {
                 }
             })),
             window,
+            pane: None,
+            argument: None,
+            restored: None,
+            restored_hidden: false,
         }
     }
 }
@@ -52,6 +94,62 @@ impl Tablion {
     }
 }
 
+/// The folder to begin with: the one the command line names, the one of the last session, the
+/// home folder.
+fn start_folder(argument: Option<&PathBuf>, restored: Option<&PathBuf>) -> PathBuf {
+    argument
+        .cloned()
+        .or_else(|| restored.cloned())
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+impl Tablion {
+    /// The application with the folder the command line names, if it names one.
+    pub fn new(argument: Option<PathBuf>) -> Self {
+        Self {
+            argument,
+            ..Self::default()
+        }
+    }
+
+    /// The pane, made when the window is known.
+    fn pane(&mut self, ctx: &egui::Context) -> &mut Pane {
+        self.pane.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            let mut pane = Pane::new(
+                start_folder(self.argument.as_ref(), self.restored.as_ref()),
+                Arc::new(move || ctx.request_repaint()),
+            );
+            if self.restored_hidden {
+                pane.toggle_hidden();
+            }
+            pane
+        })
+    }
+
+    #[cfg(test)]
+    pub fn pane_rows(&self) -> &[kit_fs::Row] {
+        self.pane.as_ref().map_or(&[], Pane::rows)
+    }
+
+    #[cfg(test)]
+    pub fn pane_folder(&self) -> Option<&std::path::Path> {
+        self.pane.as_ref().map(Pane::folder)
+    }
+
+    /// Opens a file with the program of the system. It waits for that program to take it, so it
+    /// runs on a task, not on the window thread.
+    fn open(&self, path: PathBuf) {
+        self.tasks.spawn(Spec::lane("open"), move |_| {
+            kit_fileops::open(&path).map_err(|e| match e {
+                FsError::System(path, text) => Stop::failed(format!("{}: {text}", path.display())),
+                other => Stop::failed(format!("{other:?}")),
+            })
+        });
+    }
+}
+
 impl Application for Tablion {
     fn catalogs(&self) -> Catalogs {
         Catalogs {
@@ -60,16 +158,123 @@ impl Application for Tablion {
         }
     }
 
+    fn commands(&self) -> &'static [CommandDef] {
+        COMMANDS
+    }
+
+    fn keybindings(&self) -> Option<&'static str> {
+        Some(KEYS)
+    }
+
+    fn menus(&self, menus: &mut Vec<Menu>) {
+        if let Some(view) = menus.iter_mut().find(|m| m.id == "view") {
+            view.items.extend([
+                MenuItem::Separator,
+                MenuItem::Command("nav.back"),
+                MenuItem::Command("nav.forward"),
+                MenuItem::Command("nav.up"),
+                MenuItem::Separator,
+                MenuItem::Command("view.hidden"),
+                MenuItem::Command("view.refresh"),
+            ]);
+        }
+    }
+
+    fn panels(&self) -> &'static [PanelSpec] {
+        &[PanelSpec {
+            id: FILES,
+            kind: PanelKind::Document,
+            container: Container::Center,
+        }]
+    }
+
+    fn panel_ui(&mut self, panel: &PanelId, ui: &mut egui::Ui, _cx: &mut Context<'_>) {
+        if panel.0 != FILES {
+            return;
+        }
+        let events = self.pane(&ui.ctx().clone()).show(ui);
+        for event in events {
+            match event {
+                PaneEvent::Open(path) => self.open(path),
+            }
+        }
+    }
+
+    fn panel_title(&self, panel: &PanelId) -> Option<String> {
+        if panel.0 != FILES {
+            return None;
+        }
+        let folder = self.pane.as_ref()?.folder();
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        Some(name.to_string_lossy().into_owned())
+    }
+
+    fn key_context(&self) -> &'static [&'static str] {
+        if self.pane.as_ref().is_some_and(|p| p.table.focused) {
+            &["filesFocus"]
+        } else {
+            &[]
+        }
+    }
+
+    fn enabled(&self, command: &str) -> Option<bool> {
+        let pane = self.pane.as_ref();
+        match command {
+            "nav.back" => Some(pane.is_some_and(Pane::can_back)),
+            "nav.forward" => Some(pane.is_some_and(Pane::can_forward)),
+            "nav.up" => Some(pane.is_some_and(Pane::can_up)),
+            "view.refresh" | "view.hidden" => Some(pane.is_some()),
+            _ => None,
+        }
+    }
+
+    fn checked(&self, command: &str) -> Option<bool> {
+        (command == "view.hidden").then(|| self.pane.as_ref().is_some_and(Pane::show_hidden))
+    }
+
+    fn run(&mut self, command: &str, cx: &mut Context<'_>) -> bool {
+        let Some(pane) = self.pane.as_mut() else {
+            return false;
+        };
+        match command {
+            "nav.back" => pane.back(),
+            "nav.forward" => pane.forward(),
+            "nav.up" => pane.up(),
+            "view.refresh" => pane.refresh(),
+            "view.hidden" => pane.toggle_hidden(),
+            _ => return false,
+        }
+        cx.show_panel(FILES);
+        true
+    }
+
     fn start(&mut self, cc: &eframe::CreationContext<'_>) {
         let _ = self.window.set(cc.egui_ctx.clone());
     }
 
-    fn tick(&mut self, _ctx: &egui::Context, cx: &mut Context<'_>) {
+    fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
+        self.pane(ctx).tick();
         for event in self.tasks.poll(EVENTS_PER_FRAME) {
             if let Event::Finished { outcome, .. } = &event {
                 Self::report_outcome(outcome, cx);
             }
         }
+    }
+
+    fn save_state(&self) -> Option<Value> {
+        let pane = self.pane.as_ref()?;
+        Some(json!({ "folder": pane.folder(), "hidden": pane.show_hidden() }))
+    }
+
+    fn restore_state(&mut self, state: &Value) {
+        self.restored = state
+            .get("folder")
+            .and_then(Value::as_str)
+            .map(PathBuf::from);
+        self.restored_hidden = state
+            .get("hidden")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     }
 
     fn exit(&mut self) {

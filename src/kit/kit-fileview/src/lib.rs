@@ -6,6 +6,7 @@
 //! (`Application::file_changed`).
 
 mod format;
+mod history;
 mod module;
 mod selection;
 mod table;
@@ -13,9 +14,18 @@ mod text;
 mod view;
 
 pub use format::{date_text, kind_text, size_text};
+pub use history::History;
 pub use module::ExplorerModule;
 pub use selection::{Mods, Selection, TypeAhead};
 pub use table::{Column, TableEvent, TableState};
+
+/// Registers the texts of this crate with `kit-i18n`, for an application that uses the table
+/// without the explorer module (the module brings the texts itself). Call it once at start-up.
+pub fn register_catalogs() {
+    use kit_app::Language;
+    kit_app::kit_i18n::register(Language::En, EN).expect("built-in catalog is valid");
+    kit_app::kit_i18n::register(Language::De, DE).expect("built-in catalog is valid");
+}
 
 const EN: &str = include_str!("../catalogs/en.json");
 const DE: &str = include_str!("../catalogs/de.json");

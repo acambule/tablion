@@ -483,3 +483,35 @@ fn extensions_leave_out_dot_files_and_empty_ends() {
     assert_eq!(extension("noext"), None);
     assert_eq!(extension("trailing."), None);
 }
+
+#[test]
+fn cancel_all_ends_every_running_request() {
+    let t = Temp::new();
+    for i in 0..5_000 {
+        std::fs::write(t.0.join(format!("f{i}")), "").unwrap();
+    }
+    t.file("other/x");
+    let mut fs = fs();
+    fs.set_batch(50);
+    fs.load(&t.0);
+    fs.load(&t.0.join("other"));
+    fs.cancel_all();
+    let mut ended = Vec::new();
+    let start = Instant::now();
+    while ended.len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10), "waited too long");
+        for e in fs.poll(10_000) {
+            if let FsEvent::Finished { path, end, .. } = e {
+                ended.push((path, end));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // A reading that was quicker than the cancel may have finished; none runs on.
+    assert!(!fs.is_loading(&t.0) && !fs.is_loading(&t.0.join("other")));
+    assert!(
+        ended
+            .iter()
+            .all(|(_, e)| matches!(e, End::Cancelled | End::Complete))
+    );
+}

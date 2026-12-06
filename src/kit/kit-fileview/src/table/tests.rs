@@ -414,3 +414,24 @@ fn a_hundred_thousand_entries_cost_no_more_than_a_hundred() {
     h.key(Key::A, CTRL);
     assert_eq!(h.table.selection.len(), 100_000);
 }
+
+#[test]
+fn a_new_folder_starts_at_the_top_and_can_select_where_one_came_from() {
+    let mut h = Harness::new(&["a", "b", "c"], &[]);
+    h.click_row(2, Modifiers::NONE);
+    assert_eq!(h.selected(), ["c"]);
+    let b = h.tree.root().join("b");
+    h.table.reset(Some(b));
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(h.selected(), ["b"]);
+    assert_eq!(h.focus_label().as_deref(), Some("b"));
+    // Without a name nothing is selected.
+    h.table.reset(None);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(h.selected().is_empty());
+    // A name that is not there is given up once the folder is read.
+    h.table.reset(Some(PathBuf::from("/nowhere/x")));
+    h.frame(Vec::new(), Modifiers::NONE);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert!(h.selected().is_empty() && h.table.pending_select.is_none());
+}

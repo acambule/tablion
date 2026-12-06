@@ -268,6 +268,33 @@ pub fn reveal(path: &Path) -> Result<(), FsError> {
     Ok(())
 }
 
+/// Opens a file or folder with the program the system has chosen for it. Waits until the
+/// program that hands the file over has finished, so call it from a background task, never from
+/// the window thread.
+pub fn open(path: &Path) -> Result<(), FsError> {
+    let program = if cfg!(target_os = "windows") {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let status = Command::new(program)
+        .arg(path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(system(path))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(FsError::System(
+            path.to_owned(),
+            format!("{program}: {status}"),
+        ))
+    }
+}
+
 /// The path relative to `base`, with `/`; outside of `base` the full path.
 pub fn relative_to(path: &Path, base: &Path) -> String {
     match path.strip_prefix(base) {

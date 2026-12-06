@@ -92,6 +92,10 @@ pub struct TableState {
     /// The revision of the rows the selection was last cleaned for.
     seen_revision: u64,
     scroll_to: Option<EntryId>,
+    /// An entry to select as soon as it is among the rows (the folder we came from).
+    pending_select: Option<PathBuf>,
+    /// The next frame starts at the top.
+    scroll_top: bool,
     /// What the last frame showed, for scrolling to the focus.
     last_offset: f32,
     last_height: f32,
@@ -119,6 +123,8 @@ impl Default for TableState {
             typeahead: TypeAhead::default(),
             seen_revision: 0,
             scroll_to: None,
+            pending_select: None,
+            scroll_top: false,
             last_offset: 0.0,
             last_height: 0.0,
             band: None,
@@ -166,6 +172,17 @@ impl TableState {
             .filter(|r| self.selection.contains(r.id))
             .map(|r| r.path.clone())
             .collect()
+    }
+
+    /// For a new folder: nothing is selected, the list starts at the top. `select` names an
+    /// entry to select when it appears, for example the folder one has just come from.
+    pub fn reset(&mut self, select: Option<PathBuf>) {
+        self.selection.clear();
+        self.typeahead.reset();
+        self.band = None;
+        self.scroll_to = None;
+        self.scroll_top = true;
+        self.pending_select = select;
     }
 
     /// Selects the entry with this path (and scrolls to it), if it is shown.
@@ -221,6 +238,22 @@ impl TableState {
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("kit_fileview_table_scroll")
             .auto_shrink([false, false]);
+        if let Some(wanted) = self.pending_select.take() {
+            match tree.rows_cached().iter().find(|r| r.path == wanted) {
+                Some(row) => {
+                    let id = row.id;
+                    self.selection.click(&[id], id, Mods::default());
+                    self.scroll_to = Some(id);
+                    self.scroll_top = false;
+                }
+                // Still being read: look again with the next frame.
+                None if tree.busy() => self.pending_select = Some(wanted),
+                None => {}
+            }
+        }
+        if std::mem::take(&mut self.scroll_top) {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
         if let Some(target) = self.scroll_to.take()
             && let Some(i) = tree.rows_cached().iter().position(|r| r.id == target)
         {
@@ -332,28 +365,48 @@ impl TableState {
                 ui.painter()
                     .rect_filled(cell, 0.0, visuals.widgets.hovered.weak_bg_fill);
             }
-            let arrow = if sort.key == column.key() {
-                if sort.descending { " ▼" } else { " ▲" }
-            } else {
-                ""
-            };
-            let align = if *column == Column::Size {
-                Align2::RIGHT_CENTER
-            } else {
-                Align2::LEFT_CENTER
-            };
-            let tx = if *column == Column::Size {
-                cell.max.x - PAD
-            } else {
-                cell.min.x + PAD
-            };
-            ui.painter().with_clip_rect(cell).text(
-                pos2(tx, cell.center().y),
-                align,
-                format!("{}{arrow}", t(column.title())),
+            let right = *column == Column::Size;
+            let galley = ui.painter().layout_no_wrap(
+                t(column.title()).to_owned(),
                 FontId::proportional(13.0),
                 visuals.strong_text_color(),
             );
+            let text_x = if right {
+                cell.max.x - PAD - galley.size().x
+            } else {
+                cell.min.x + PAD
+            };
+            let text_pos = pos2(text_x, cell.center().y - galley.size().y / 2.0);
+            let painter = ui.painter().with_clip_rect(cell);
+            painter.galley(text_pos, galley.clone(), visuals.strong_text_color());
+            if sort.key == column.key() {
+                // A drawn triangle: the fonts do not all have the arrow characters.
+                let gap = 6.0;
+                let cx = if right {
+                    text_x - gap - 4.0
+                } else {
+                    text_x + galley.size().x + gap + 4.0
+                };
+                let (cy, h) = (cell.center().y, 3.5);
+                let points = if sort.descending {
+                    vec![
+                        pos2(cx - 4.0, cy - h),
+                        pos2(cx + 4.0, cy - h),
+                        pos2(cx, cy + h),
+                    ]
+                } else {
+                    vec![
+                        pos2(cx - 4.0, cy + h),
+                        pos2(cx + 4.0, cy + h),
+                        pos2(cx, cy - h),
+                    ]
+                };
+                painter.add(egui::Shape::convex_polygon(
+                    points,
+                    visuals.strong_text_color(),
+                    egui::Stroke::NONE,
+                ));
+            }
             if response.clicked() {
                 let next = sort.toggled(column.key());
                 tree.set_sort(next);

@@ -106,8 +106,8 @@ pub(crate) fn mark(row: &Row) -> String {
     match row.status {
         Status::Ready => row.label.clone(),
         Status::Loading => format!("{} …", row.label),
-        Status::Incomplete => format!("{} ⚠", row.label),
-        Status::Failed => format!("{} ✕", row.label),
+        Status::Incomplete => format!("{} !", row.label),
+        Status::Failed => format!("{} ×", row.label),
     }
 }
 

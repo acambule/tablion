@@ -36,6 +36,7 @@ pub fn run<A: Application + 'static>(identity: Identity, app: A) -> eframe::Resu
         options,
         Box::new(move |cc| {
             let mut app = app;
+            crate::fonts::install(&cc.egui_ctx);
             app.application_mut().start(cc);
             Ok(Box::new(app))
         }),
