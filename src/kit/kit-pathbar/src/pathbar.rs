@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use kit_app::egui::{self, Key, Sense, Ui, vec2};
 use kit_app::t;
 use kit_fs::{Fs, Lists, Status};
-use kit_icons::{BUTTON, IconManager, icon_button};
+use kit_icons::{BUTTON, IconManager, icon_button, paint_icon};
 use kit_tasks::Wake;
 
 use crate::crumbs::{self, Crumb};
@@ -15,6 +15,16 @@ use crate::crumbs::{self, Crumb};
 pub enum PathBarEvent {
     /// Go to this folder.
     Go(PathBuf),
+}
+
+/// The place a typed text names: an absolute path, or the trash (`trash:///`, `trash:/`).
+pub(crate) fn typed_path(text: &str) -> Option<PathBuf> {
+    let text = text.trim();
+    if matches!(text, "trash:" | "trash:/" | "trash://" | "trash:///") {
+        return Some(kit_fs::trash::location());
+    }
+    let path = PathBuf::from(text);
+    path.is_absolute().then_some(path)
 }
 
 /// So many folders fit in a menu before it scrolls.
@@ -117,7 +127,15 @@ impl PathBar {
         icons: &mut IconManager,
         folder: &Path,
     ) -> Option<PathBarEvent> {
-        let all = crumbs::crumbs(folder);
+        // The trash is a place of its own, not a folder with parents and subfolders.
+        let trash = kit_fs::trash::is_location(folder);
+        let mut all = crumbs::crumbs(folder);
+        if trash {
+            all = vec![Crumb {
+                label: t("pathbar.trash").to_owned(),
+                path: folder.to_owned(),
+            }];
+        }
         let font = egui::TextStyle::Button.resolve(ui.style());
         let color = ui.visuals().text_color();
         let pad = ui.spacing().button_padding.x * 2.0 + ui.spacing().item_spacing.x;
@@ -152,12 +170,20 @@ impl PathBar {
                     }
                 });
             }
+            if trash {
+                let (rect, _) = ui.allocate_exact_size(vec2(BUTTON, BUTTON), Sense::hover());
+                let color = ui.visuals().text_color();
+                paint_icon(ui, icons, "trash", rect.center(), 14.0, color);
+            }
             for crumb in all.iter().skip(hidden) {
                 let button = ui.button(&crumb.label);
                 if button.clicked() {
                     event = Some(PathBarEvent::Go(crumb.path.clone()));
                 }
                 button.on_hover_text(crumb.path.display().to_string());
+                if trash {
+                    continue;
+                }
                 if let Some(go) = self.folder_menu(ui, crumb) {
                     event = Some(go);
                 }
@@ -268,8 +294,7 @@ impl PathBar {
                 .show(ui);
             field = Some(output.response);
             if icon_button(ui, icons, "path.accept", t("pathbar.accept"), true, false).clicked() {
-                let path = PathBuf::from(text.trim());
-                if path.is_absolute() {
+                if let Some(path) = typed_path(&text) {
                     event = Some(PathBarEvent::Go(path));
                 }
                 keep = false;
@@ -305,8 +330,7 @@ impl PathBar {
                 self.pick = None;
                 self.focus = true;
             } else {
-                let path = PathBuf::from(text.trim());
-                if path.is_absolute() {
+                if let Some(path) = typed_path(&text) {
                     event = Some(PathBarEvent::Go(path));
                 }
                 keep = false;
@@ -456,5 +480,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(event, None, "Enter on a candidate does not leave");
         assert_eq!(bar.text(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn typed_text_names_a_path_or_the_trash() {
+        assert_eq!(typed_path(" /home/a "), Some(PathBuf::from("/home/a")));
+        assert_eq!(typed_path("relative/path"), None);
+        assert_eq!(typed_path(""), None);
+        for spelling in ["trash:", "trash:/", "trash:///", " trash:/// "] {
+            assert_eq!(typed_path(spelling), Some(kit_fs::trash::location()));
+        }
     }
 }

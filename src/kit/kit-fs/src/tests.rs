@@ -783,3 +783,168 @@ mod trash_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 }
+
+// ---- the trash location ----
+
+/// A trash folder with entries: (stored name, original place, info text present, content).
+fn trash_with(t: &Temp, entries: &[(&str, &str, bool)]) -> PathBuf {
+    let trash = t.0.join("Trash");
+    std::fs::create_dir_all(trash.join("files")).unwrap();
+    std::fs::create_dir_all(trash.join("info")).unwrap();
+    for (stored, original, with_info) in entries {
+        let target = trash.join("files").join(stored);
+        if stored.ends_with('/') {
+            std::fs::create_dir_all(&target).unwrap();
+        } else {
+            std::fs::write(&target, stored).unwrap();
+        }
+        if *with_info {
+            let info = trash::info_path(&trash, std::ffi::OsStr::new(stored.trim_end_matches('/')));
+            std::fs::write(
+                info,
+                format!(
+                    "[Trash Info]\nPath={original}\nDeletionDate=2026-12-0{}T10:00:00\n",
+                    stored.len() % 9 + 1
+                ),
+            )
+            .unwrap();
+        }
+    }
+    trash
+}
+
+fn trash_tree(trashes: Vec<PathBuf>) -> (FolderTree, Fs) {
+    let mut fs = fs();
+    fs.set_trashes(trashes);
+    let tree = FolderTree::new(trash::location(), Excludes::default(), false);
+    (tree, fs)
+}
+
+#[test]
+fn the_trash_location_lists_every_trash_with_original_names_and_places() {
+    let t = Temp::new();
+    let one = trash_with(
+        &t,
+        &[
+            ("b.txt", "/home/u/docs/b.txt", true),
+            ("dir/", "/home/u/dir", true),
+            ("lost", "", false),
+        ],
+    );
+    let two_root = Temp::new();
+    let two = trash_with(&two_root, &[("c.txt", "/mnt/x/c.txt", true)]);
+    let (mut tree, mut fs) = trash_tree(vec![one.clone(), two.clone()]);
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(
+        labels(&rows),
+        expect(&[(0, "dir"), (0, "b.txt"), (0, "c.txt"), (0, "lost")])
+    );
+    let b = rows.iter().find(|r| r.label == "b.txt").unwrap();
+    // The path of a row is where the entry is stored, so that opening and operating work on it.
+    assert_eq!(b.path, one.join("files/b.txt"));
+    let meta = b.trash.as_ref().expect("the trash knows the entry");
+    assert_eq!(meta.original, Some(PathBuf::from("/home/u/docs/b.txt")));
+    assert!(meta.deleted.is_some());
+    assert_eq!(meta.trash, one);
+    let lost = rows.iter().find(|r| r.label == "lost").unwrap();
+    assert_eq!(lost.trash.as_ref().unwrap().original, None);
+    assert_eq!(tree.status(&trash::location()), Status::Ready);
+}
+
+#[test]
+fn an_entry_whose_name_was_changed_by_the_trash_shows_the_original_name() {
+    let t = Temp::new();
+    // The trash stored the second `a.txt` as `a.2.txt`.
+    let trash = trash_with(&t, &[("a.2.txt", "/home/u/other/a.txt", true)]);
+    let (mut tree, mut fs) = trash_tree(vec![trash]);
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(labels(&rows), expect(&[(0, "a.txt")]));
+    assert!(rows[0].path.ends_with("files/a.2.txt"));
+}
+
+#[test]
+fn a_trashed_folder_opens_in_place_and_shows_what_is_inside() {
+    let t = Temp::new();
+    let trash = trash_with(&t, &[("dir/", "/home/u/dir", true)]);
+    std::fs::write(trash.join("files/dir/inner.txt"), "x").unwrap();
+    let (mut tree, mut fs) = trash_tree(vec![trash.clone()]);
+    let rows = settle(&mut tree, &mut fs);
+    tree.expand(&rows[0].path);
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(labels(&rows), expect(&[(0, "dir"), (1, "inner.txt")]));
+    assert!(rows[1].trash.is_none());
+}
+
+#[test]
+fn the_trash_sorts_by_place_and_by_date() {
+    let t = Temp::new();
+    let trash = trash_with(
+        &t,
+        &[
+            ("b", "/z/b", true),
+            ("c", "/a/c", true),
+            ("d", "/m/d", true),
+        ],
+    );
+    let (mut tree, mut fs) = trash_tree(vec![trash]);
+    tree.set_sort(Sort {
+        key: SortKey::Original,
+        descending: false,
+    });
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(labels(&rows), expect(&[(0, "c"), (0, "d"), (0, "b")]));
+    tree.set_sort(Sort {
+        key: SortKey::Original,
+        descending: true,
+    });
+    assert_eq!(
+        labels(&settle(&mut tree, &mut fs)),
+        expect(&[(0, "b"), (0, "d"), (0, "c")])
+    );
+    tree.set_sort(Sort {
+        key: SortKey::Deleted,
+        descending: false,
+    });
+    assert_eq!(settle(&mut tree, &mut fs).len(), 3);
+}
+
+#[test]
+fn a_trash_that_cannot_be_read_completely_is_flagged_and_a_missing_one_is_empty() {
+    let t = Temp::new();
+    let (mut tree, mut fs) = trash_tree(vec![t.0.join("no-such-trash")]);
+    assert!(settle(&mut tree, &mut fs).is_empty());
+    assert_eq!(tree.status(&trash::location()), Status::Ready);
+    // `files` is a file instead of a folder: the listing has a hole and says so (R9).
+    let broken = t.0.join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("files"), "x").unwrap();
+    let (mut tree, mut fs) = trash_tree(vec![broken]);
+    settle(&mut tree, &mut fs);
+    assert_eq!(tree.status(&trash::location()), Status::Incomplete);
+}
+
+#[test]
+fn the_trash_location_is_read_again_when_something_is_trashed_or_removed() {
+    let t = Temp::new();
+    let trash = trash_with(&t, &[("a", "/x/a", true)]);
+    let (mut tree, mut fs) = trash_tree(vec![trash.clone()]);
+    settle(&mut tree, &mut fs);
+    // The folders of the trash are watched in place of the location.
+    tree.handle(&mut fs, Vec::new());
+    assert!(fs.is_watched(&trash::location()));
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(trash.join("files/b"), "b").unwrap();
+    let start = Instant::now();
+    let mut changed = false;
+    while start.elapsed() < Duration::from_secs(5) && !changed {
+        let events = fs.poll(100);
+        changed = events
+            .iter()
+            .any(|e| matches!(e, FsEvent::Changed { path } if trash::is_location(path)));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        changed,
+        "the change of `files` is reported for the location"
+    );
+}

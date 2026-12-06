@@ -8,8 +8,8 @@ use kit_app::{
     Application, Catalogs, Context, FileChange, Identity, KitApp, Module, Paths, testing,
 };
 
-use crate::ExplorerModule;
 use crate::view::can_drop;
+use crate::{Column, ExplorerModule, TableState};
 
 #[derive(Default)]
 struct Seen {
@@ -226,4 +226,29 @@ fn dropping_is_only_possible_into_other_folders() {
     assert!(!can_drop(a, a));
     assert!(!can_drop(a, &a.join("inner")));
     assert!(!can_drop(a, Path::new("/r")));
+}
+
+#[test]
+fn the_trash_swaps_the_date_of_change_for_its_own_columns() {
+    let mut table = TableState::default();
+    assert!(table.offered(Column::Modified) && !table.offered(Column::Original));
+    assert!(!table.offered(Column::Deleted));
+    table.set_trash(true);
+    assert!(table.is_trash());
+    assert!(!table.offered(Column::Modified));
+    assert!(table.offered(Column::Original) && table.offered(Column::Deleted));
+    // What the user hid stays hidden in either kind of list.
+    table.set_visible(Column::Deleted, false);
+    table.set_trash(false);
+    table.set_trash(true);
+    assert!(!table.is_visible(Column::Deleted));
+    assert!(Column::Original.trash_only() && !Column::Size.trash_only());
+}
+
+#[test]
+fn a_deletion_date_reads_like_a_date_of_change() {
+    crate::register_catalogs();
+    let date = kit_fs::trash::DeletionDate::parse("2026-12-06T15:04:05").unwrap();
+    let text = crate::deleted_text(&date);
+    assert!(text.contains("2026") && text.contains("15:04"), "{text}");
 }

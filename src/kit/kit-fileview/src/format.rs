@@ -36,6 +36,19 @@ pub fn date_text(time: SystemTime) -> String {
     })
 }
 
+/// The date and time of a deletion (local time, as the trash writes it), in the form of the
+/// language.
+pub fn deleted_text(date: &kit_fs::trash::DeletionDate) -> String {
+    let civil = Civil {
+        year: i64::from(date.year),
+        month: u32::from(date.month),
+        day: u32::from(date.day),
+        hour: u32::from(date.hour),
+        minute: u32::from(date.minute),
+    };
+    format_civil(&civil, t("table.date_format"))
+}
+
 /// A date and a time of day as people read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Civil {

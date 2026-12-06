@@ -6,6 +6,10 @@ use std::path::{Component, Path, PathBuf};
 /// are not followed; a `..` at the start of a relative path stays. A path ending in `..` has no
 /// file name, so the tree would show the whole path as the name.
 pub fn clean_path(path: &Path) -> PathBuf {
+    // The trash location is a name, not a path: nothing to clean.
+    if crate::trash::is_location(path) {
+        return path.to_owned();
+    }
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

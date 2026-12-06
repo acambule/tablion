@@ -19,7 +19,7 @@ use kit_workspaces_view::{Event, GroupAction, TabAction, ViewColors, ViewHost, W
 use tablion_core::{Groups, Loaded, Notice, SaveClock, Store, TabState, folder_title};
 use tablion_import::{Imported, Mode};
 
-use crate::fileops::FileAction;
+use crate::fileops::{ClipAction, FileAction};
 use crate::pane::{Pane, PaneEvent, Summary};
 
 /// How many closed tabs can be brought back.
@@ -49,6 +49,8 @@ pub enum Effect {
     Message(String),
     /// A change of files the user asked for; the engine does it.
     File(FileAction),
+    /// Something for the clipboard.
+    Clip(ClipAction),
     /// Write the saved state in the background.
     Write { store: Store, json: String },
 }
@@ -110,6 +112,10 @@ pub struct Desk {
     dialog: Option<Dialog>,
     home: PathBuf,
     notice: Option<Notice>,
+    /// Cut entries, shown faded in every list.
+    dimmed: std::collections::HashSet<PathBuf>,
+    /// The trash folders to list instead of searching the system (tests).
+    trashes: Option<Vec<PathBuf>>,
 }
 
 /// The part of the desk the view draws into: the live panes, and what they report.
@@ -121,6 +127,9 @@ struct Host<'a> {
 
 impl ViewHost<TabState> for Host<'_> {
     fn tab_title(&self, tab: &Tab<TabState>) -> String {
+        if kit_fs::trash::is_location(&tab.data.folder) {
+            return t("tab.trash").to_owned();
+        }
         folder_title(&tab.data.folder)
     }
 
@@ -185,6 +194,8 @@ impl Desk {
             dialog: None,
             home,
             notice,
+            dimmed: std::collections::HashSet::new(),
+            trashes: None,
         }
     }
 
@@ -293,6 +304,10 @@ impl Desk {
             let mut pane = Pane::from_state(&tab.data, self.wake.clone());
             if Some(id) == focused {
                 pane.focus();
+            }
+            pane.set_dimmed(&self.dimmed);
+            if let Some(trashes) = &self.trashes {
+                pane.set_trashes(trashes);
             }
             self.live.insert(id, pane);
         }
@@ -424,6 +439,7 @@ impl Desk {
             PaneEvent::Command(command) => effects.push(Effect::Command(command.to_owned())),
             PaneEvent::NewTab(path) => self.open_next_to(tab, path),
             PaneEvent::File(action) => effects.push(Effect::File(action)),
+            PaneEvent::Clip(action) => effects.push(Effect::Clip(action)),
         }
     }
 
@@ -445,6 +461,23 @@ impl Desk {
         if let Some((_, pane)) = self.focused_mut() {
             pane.select_for_test(names);
         }
+    }
+
+    /// Lists these trash folders in every list instead of searching the system (tests).
+    #[cfg(test)]
+    pub fn set_trashes_for_test(&mut self, trashes: Vec<PathBuf>) {
+        for pane in self.live.values_mut() {
+            pane.set_trashes(&trashes);
+        }
+        self.trashes = Some(trashes);
+    }
+
+    /// Fades these entries in every list (what was cut); an empty set shows all as usual.
+    pub fn set_dimmed(&mut self, paths: std::collections::HashSet<PathBuf>) {
+        for pane in self.live.values_mut() {
+            pane.set_dimmed(&paths);
+        }
+        self.dimmed = paths;
     }
 
     /// A name is being typed in the focused list.

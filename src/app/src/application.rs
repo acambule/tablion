@@ -9,18 +9,21 @@ use kit_app::{
     Application, Catalogs, CommandDef, Context, StatusItem, StatusItems, StatusSide, eframe, egui,
     t, tf,
 };
+use kit_clipboard::{Clipboard, FileList, Mode};
 use kit_fileops::FsError;
 use kit_fs::Status;
 use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
 use tablion_core::{Loaded, Store};
 
 use crate::desk::{Desk, Effect};
+use crate::fileops::{ClipAction, FileAction};
 use crate::jobs::{Jobs, Notice};
 
 const COMMANDS: &[CommandDef] = &[
     CommandDef::new("nav.back", "view"),
     CommandDef::new("nav.forward", "view"),
     CommandDef::new("nav.up", "view"),
+    CommandDef::new("nav.trash", "view"),
     CommandDef::new("view.refresh", "view"),
     CommandDef::new("view.hidden", "view").toggle(),
     CommandDef::new("view.details", "view").toggle(),
@@ -34,15 +37,25 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("view.sortSize", "view").toggle(),
     CommandDef::new("view.sortKind", "view").toggle(),
     CommandDef::new("view.sortModified", "view").toggle(),
+    CommandDef::new("view.sortOriginal", "view").toggle(),
+    CommandDef::new("view.sortDeleted", "view").toggle(),
     CommandDef::new("view.sortDescending", "view").toggle(),
     CommandDef::new("view.columnSize", "view").toggle(),
     CommandDef::new("view.columnKind", "view").toggle(),
     CommandDef::new("view.columnModified", "view").toggle(),
+    CommandDef::new("view.columnOriginal", "view").toggle(),
+    CommandDef::new("view.columnDeleted", "view").toggle(),
     CommandDef::new("view.reset", "view"),
     CommandDef::new("file.rename", "files"),
     CommandDef::new("file.trash", "files"),
     CommandDef::new("file.delete", "files"),
     CommandDef::new("file.duplicate", "files"),
+    CommandDef::new("file.link", "files"),
+    CommandDef::new("file.copy", "files"),
+    CommandDef::new("file.cut", "files"),
+    CommandDef::new("file.paste", "files"),
+    CommandDef::new("file.restore", "files"),
+    CommandDef::new("file.emptyTrash", "files"),
     CommandDef::new("file.newFolder", "files"),
     CommandDef::new("file.newFile", "files"),
     CommandDef::new("job.cancel", "files"),
@@ -67,6 +80,7 @@ const PANE_COMMANDS: &[&str] = &[
     "nav.back",
     "nav.forward",
     "nav.up",
+    "nav.trash",
     "nav.location",
     "view.refresh",
     "view.hidden",
@@ -80,15 +94,25 @@ const PANE_COMMANDS: &[&str] = &[
     "view.sortSize",
     "view.sortKind",
     "view.sortModified",
+    "view.sortOriginal",
+    "view.sortDeleted",
     "view.sortDescending",
     "view.columnSize",
     "view.columnKind",
     "view.columnModified",
+    "view.columnOriginal",
+    "view.columnDeleted",
     "view.reset",
     "file.rename",
     "file.trash",
     "file.delete",
     "file.duplicate",
+    "file.link",
+    "file.copy",
+    "file.cut",
+    "file.paste",
+    "file.restore",
+    "file.emptyTrash",
     "file.newFolder",
     "file.newFile",
 ];
@@ -101,6 +125,9 @@ const KEYS: &str = r#"[
   { "key": "f2",        "command": "file.rename",    "when": "filesFocus" },
   { "key": "delete",    "command": "file.trash",     "when": "filesFocus" },
   { "key": "shift+delete", "command": "file.delete", "when": "filesFocus" },
+  { "key": "ctrl+c",    "command": "file.copy",      "when": "filesFocus" },
+  { "key": "ctrl+x",    "command": "file.cut",       "when": "filesFocus" },
+  { "key": "ctrl+v",    "command": "file.paste",     "when": "filesFocus" },
   { "key": "ctrl+d",    "command": "file.duplicate", "when": "filesFocus" },
   { "key": "ctrl+shift+n", "command": "file.newFolder" },
   { "key": "ctrl+n",    "command": "file.newFile",   "when": "filesFocus" },
@@ -140,7 +167,19 @@ pub enum Report {
     },
     /// What the journal found: jobs that a crash left half done.
     Recovered(kit_fileops::engine::Recovered),
+    /// What another program (or this one) put in the clipboard, read for a paste.
+    Pasted {
+        folder: PathBuf,
+        result: Result<Option<FileList>, kit_clipboard::Error>,
+    },
 }
+
+/// How long a paste waits for the program that holds the clipboard.
+const PASTE_WAIT: Duration = Duration::from_secs(5);
+
+/// Ctrl+V can arrive twice (as a key of the window system and as the keyboard of the
+/// clipboard); a second one this soon after the first is the same press.
+const PASTE_DEBOUNCE: Duration = Duration::from_millis(400);
 
 pub struct Tablion {
     pub tasks: Tasks<Report>,
@@ -159,6 +198,14 @@ pub struct Tablion {
     journal: Option<PathBuf>,
     /// The operation engine and its dialogs, made with the window.
     jobs: Option<Jobs>,
+    /// Files in the clipboard; made with the window.
+    clipboard: Option<Clipboard>,
+    /// Why the clipboard of the window system is not used, told to the user once.
+    clip_problem: Option<String>,
+    last_paste: Option<Instant>,
+    /// The trash folders to list instead of searching the system.
+    #[cfg(test)]
+    trashes_for_test: Option<Vec<PathBuf>>,
 }
 
 impl Default for Tablion {
@@ -188,6 +235,11 @@ impl Default for Tablion {
                 .unwrap_or_else(|| PathBuf::from("/")),
             journal: None,
             jobs: None,
+            clipboard: None,
+            clip_problem: None,
+            last_paste: None,
+            #[cfg(test)]
+            trashes_for_test: None,
         }
     }
 }
@@ -226,6 +278,97 @@ impl Tablion {
         self
     }
 
+    /// Lists these trash folders for the trash location instead of searching the system.
+    #[cfg(test)]
+    pub fn with_trashes(mut self, trashes: Vec<PathBuf>) -> Self {
+        self.trashes_for_test = Some(trashes);
+        self
+    }
+
+    /// Uses this clipboard instead of the one of the window system (tests).
+    #[cfg(test)]
+    pub fn with_clipboard(mut self, clipboard: Clipboard) -> Self {
+        self.clipboard = Some(clipboard);
+        self
+    }
+
+    /// Connects the clipboard to the Wayland connection of the window. Without one, files can
+    /// still be copied and pasted inside Tablion, and the user is told why not further.
+    fn connect_clipboard(&mut self, cc: &eframe::CreationContext<'_>) {
+        use raw_window_handle::HasDisplayHandle;
+        let ctx = cc.egui_ctx.clone();
+        let wake: kit_clipboard::Wake = Arc::new(move || ctx.request_repaint());
+        let connected = match cc.display_handle() {
+            // SAFETY: the display belongs to the window, which lives until the program ends;
+            // `exit` shuts the clipboard down before that.
+            Ok(handle) => unsafe { Clipboard::connect(handle.as_raw(), wake) },
+            Err(e) => Err(kit_clipboard::Error::Connect(e.to_string())),
+        };
+        match connected {
+            Ok(clipboard) => self.clipboard = Some(clipboard),
+            Err(e) => {
+                let reason = clip_error_text(&e);
+                tracing::warn!("clipboard of the window system not used: {reason}");
+                self.clip_problem = Some(tf("clip.fallback", &[("reason", &reason)]));
+                self.clipboard = Some(Clipboard::memory());
+            }
+        }
+    }
+
+    /// Copies or cuts: the files go to the clipboard, cut ones are shown faded.
+    fn clip_put(&mut self, mode: Mode, paths: Vec<PathBuf>, cx: &mut Context<'_>) {
+        let Some(clipboard) = &self.clipboard else {
+            cx.message(tf(
+                "clip.error",
+                &[("reason", &clip_error_text(&kit_clipboard::Error::Gone))],
+            ));
+            return;
+        };
+        let count = paths.len().to_string();
+        let faded: std::collections::HashSet<PathBuf> = if mode == Mode::Cut {
+            paths.iter().cloned().collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        match clipboard.offer(FileList { mode, paths }) {
+            Ok(()) => {
+                let key = if mode == Mode::Cut {
+                    "clip.cut"
+                } else {
+                    "clip.copied"
+                };
+                cx.message(tf(key, &[("count", &count)]));
+            }
+            Err(e) => {
+                cx.message(tf("clip.error", &[("reason", &clip_error_text(&e))]));
+                return;
+            }
+        }
+        if let Some(desk) = self.desk.as_mut() {
+            desk.set_dimmed(faded);
+        }
+    }
+
+    /// Reads the clipboard on a task and pastes what it holds into the folder.
+    fn clip_paste(&mut self, folder: PathBuf) {
+        let now = Instant::now();
+        if self
+            .last_paste
+            .is_some_and(|at| now.duration_since(at) < PASTE_DEBOUNCE)
+        {
+            return;
+        }
+        self.last_paste = Some(now);
+        let Some(clipboard) = self.clipboard.clone() else {
+            return;
+        };
+        self.tasks.spawn(Spec::lane("paste"), move |job| {
+            let result = clipboard.read_files(PASTE_WAIT);
+            job.send(Report::Pasted { folder, result });
+            Ok(())
+        });
+    }
+
     /// The engine, made when the window is known.
     fn jobs(&mut self, ctx: &egui::Context) -> &mut Jobs {
         self.jobs.get_or_insert_with(|| {
@@ -258,6 +401,10 @@ impl Tablion {
                 self.home.clone(),
                 Arc::new(move || ctx.request_repaint()),
             );
+            #[cfg(test)]
+            if let Some(trashes) = self.trashes_for_test.take() {
+                desk.set_trashes_for_test(trashes);
+            }
             if let Some(folder) = self.argument.take() {
                 desk.open_folder(folder);
             }
@@ -338,6 +485,9 @@ impl Tablion {
                         self.jobs(&ctx).request(action);
                     }
                 }
+                Effect::Clip(ClipAction::Copy(paths)) => self.clip_put(Mode::Copy, paths, cx),
+                Effect::Clip(ClipAction::Cut(paths)) => self.clip_put(Mode::Cut, paths, cx),
+                Effect::Clip(ClipAction::Paste(folder)) => self.clip_paste(folder),
             }
         }
     }
@@ -366,6 +516,7 @@ impl Application for Tablion {
                 MenuItem::Command("nav.back"),
                 MenuItem::Command("nav.forward"),
                 MenuItem::Command("nav.up"),
+                MenuItem::Command("nav.trash"),
                 MenuItem::Separator,
                 MenuItem::Command("view.hidden"),
                 MenuItem::Command("view.refresh"),
@@ -382,13 +533,25 @@ impl Application for Tablion {
                 MenuItem::Command("view.sortSize"),
                 MenuItem::Command("view.sortKind"),
                 MenuItem::Command("view.sortModified"),
+                MenuItem::Command("view.sortOriginal"),
+                MenuItem::Command("view.sortDeleted"),
                 MenuItem::Command("view.sortDescending"),
                 MenuItem::Separator,
                 MenuItem::Command("view.columnSize"),
                 MenuItem::Command("view.columnKind"),
                 MenuItem::Command("view.columnModified"),
+                MenuItem::Command("view.columnOriginal"),
+                MenuItem::Command("view.columnDeleted"),
                 MenuItem::Separator,
                 MenuItem::Command("view.reset"),
+            ]);
+        }
+        if let Some(edit) = menus.iter_mut().find(|m| m.id == "edit") {
+            edit.items.extend([
+                MenuItem::Separator,
+                MenuItem::Command("file.cut"),
+                MenuItem::Command("file.copy"),
+                MenuItem::Command("file.paste"),
             ]);
         }
         if let Some(file) = menus.iter_mut().find(|m| m.id == "file") {
@@ -400,8 +563,12 @@ impl Application for Tablion {
                     MenuItem::Separator,
                     MenuItem::Command("file.rename"),
                     MenuItem::Command("file.duplicate"),
+                    MenuItem::Command("file.link"),
                     MenuItem::Command("file.trash"),
                     MenuItem::Command("file.delete"),
+                    MenuItem::Separator,
+                    MenuItem::Command("file.restore"),
+                    MenuItem::Command("file.emptyTrash"),
                     MenuItem::Separator,
                     MenuItem::Command("job.cancel"),
                     MenuItem::Separator,
@@ -467,6 +634,10 @@ impl Application for Tablion {
             return Some(self.jobs.as_ref().is_some_and(Jobs::has_active));
         }
         let desk = self.desk.as_ref()?;
+        if command == "file.paste" {
+            let here = desk.pane_enabled(command).unwrap_or(true);
+            return Some(here && self.clipboard.as_ref().is_some_and(Clipboard::has_files));
+        }
         if PANE_COMMANDS.contains(&command) {
             return Some(desk.pane_enabled(command).unwrap_or(true));
         }
@@ -545,6 +716,14 @@ impl Application for Tablion {
                     .important(true),
             );
         }
+        if s.temporary {
+            items.set(
+                StatusItem::new("files.temporary", StatusSide::Left)
+                    .order(-45)
+                    .text(t("status.files.temporary"))
+                    .tooltip(t("status.files.temporary.tip")),
+            );
+        }
         let percent = format!("{} %", (s.zoom * 100.0).round() as i32);
         for (id, order, text, tip, command) in [
             (
@@ -583,6 +762,9 @@ impl Application for Tablion {
         // Zoom is the table's own (Ctrl+wheel and the commands), not the one of the whole window.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let _ = self.window.set(cc.egui_ctx.clone());
+        if self.clipboard.is_none() {
+            self.connect_clipboard(cc);
+        }
     }
 
     fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
@@ -594,10 +776,44 @@ impl Application for Tablion {
             cx.message(text);
         }
         self.handle(effects, cx);
+        if let Some(text) = self.clip_problem.take() {
+            cx.message(text);
+        }
+        for event in self
+            .clipboard
+            .as_ref()
+            .map(Clipboard::poll)
+            .unwrap_or_default()
+        {
+            match event {
+                kit_clipboard::Event::PasteKey => {
+                    let ready = self
+                        .desk
+                        .as_ref()
+                        .is_some_and(|d| d.files_focus() && !d.is_renaming());
+                    if ready {
+                        cx.command("file.paste".to_owned());
+                    }
+                }
+                kit_clipboard::Event::Lost => {
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.set_dimmed(std::collections::HashSet::new());
+                    }
+                }
+            }
+        }
         let notices = self.jobs(ctx).poll();
         for notice in notices {
             match notice {
                 Notice::Message(text) => cx.message(text),
+                Notice::CutPasted => {
+                    if let Some(clipboard) = &self.clipboard {
+                        clipboard.clear();
+                    }
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.set_dimmed(std::collections::HashSet::new());
+                    }
+                }
                 Notice::Created(path) => {
                     if let Some(desk) = self.desk.as_mut() {
                         desk.begin_rename_in(&path);
@@ -624,6 +840,18 @@ impl Application for Tablion {
                         jobs.recovered(recovered);
                     }
                 }
+                Event::Message {
+                    message: Report::Pasted { folder, result },
+                    ..
+                } => match result {
+                    Ok(Some(list)) => {
+                        if let Some(ctx) = self.window.get().cloned() {
+                            self.jobs(&ctx).request(FileAction::Paste { folder, list });
+                        }
+                    }
+                    Ok(None) => cx.message(t("clip.nothing").to_owned()),
+                    Err(e) => cx.message(tf("clip.error", &[("reason", &clip_error_text(&e))])),
+                },
                 Event::Progress { .. } => {}
             }
         }
@@ -642,6 +870,9 @@ impl Application for Tablion {
     }
 
     fn exit(&mut self) {
+        if let Some(clipboard) = &self.clipboard {
+            clipboard.shutdown();
+        }
         let alive = self.tasks.shutdown(SHUTDOWN_WAIT);
         if alive > 0 {
             tracing::warn!("{alive} background threads did not stop and are left behind");
@@ -653,5 +884,19 @@ impl Application for Tablion {
         {
             tracing::error!("the groups could not be saved: {e}");
         }
+    }
+}
+
+/// The text for a clipboard error.
+fn clip_error_text(error: &kit_clipboard::Error) -> String {
+    use kit_clipboard::Error;
+    match error {
+        Error::NotWayland => t("clip.error.not_wayland").to_owned(),
+        Error::Connect(detail) => tf("clip.error.connect", &[("detail", detail)]),
+        Error::NoInput => t("clip.error.no_input").to_owned(),
+        Error::Timeout => t("clip.error.timeout").to_owned(),
+        Error::TooLarge | Error::TooMany => t("clip.error.too_large").to_owned(),
+        Error::Io(detail) => tf("clip.error.io", &[("detail", detail)]),
+        Error::Gone => t("clip.error.gone").to_owned(),
     }
 }

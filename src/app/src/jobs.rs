@@ -18,6 +18,8 @@ use kit_fileops::engine::{
 };
 use kit_tasks::Wake;
 
+use kit_clipboard::Mode;
+
 use crate::fileops::{FileAction, Target};
 
 /// What the application is told after a frame of work.
@@ -27,6 +29,8 @@ pub enum Notice {
     Message(String),
     /// A new entry exists: the list puts a field for its name on it.
     Created(PathBuf),
+    /// Cut files were moved into place: the clipboard is empty then.
+    CutPasted,
 }
 
 struct Active {
@@ -35,6 +39,8 @@ struct Active {
     quiet: bool,
     /// The entry to name after the job.
     created: Option<PathBuf>,
+    /// A paste of cut files: when it is done, the clipboard is emptied.
+    cut: bool,
     progress: Option<Progress>,
 }
 
@@ -109,6 +115,42 @@ fn request_of(action: &FileAction) -> (OperationRequest, Option<PathBuf>) {
             .conflicts(ConflictPolicy::Always(Resolution::KeepBoth)),
             None,
         ),
+        FileAction::Link { folder, targets } => (
+            OperationRequest::new(Operation::Link {
+                sources: operands(targets),
+                dest_dir: RawPath::new(folder),
+            })
+            .conflicts(ConflictPolicy::Always(Resolution::KeepBoth)),
+            None,
+        ),
+        FileAction::Restore(targets) => (
+            OperationRequest::new(Operation::Restore {
+                items: operands(targets),
+            }),
+            None,
+        ),
+        FileAction::Purge(targets) => (
+            OperationRequest::new(Operation::Purge {
+                items: operands(targets),
+            }),
+            None,
+        ),
+        FileAction::EmptyTrash(trashes) => (
+            OperationRequest::new(Operation::EmptyTrash {
+                trashes: trashes.iter().map(RawPath::new).collect(),
+            }),
+            None,
+        ),
+        FileAction::Paste { folder, list } => {
+            let sources = list.paths.iter().map(Operand::new).collect();
+            let dest_dir = RawPath::new(folder);
+            let operation = if list.mode == Mode::Cut {
+                Operation::Move { sources, dest_dir }
+            } else {
+                Operation::Copy { sources, dest_dir }
+            };
+            (OperationRequest::new(operation), None)
+        }
         FileAction::NewFolder { folder, name } => (
             simple(Operation::CreateDir {
                 parent: RawPath::new(folder),
@@ -155,7 +197,13 @@ impl Jobs {
 
     /// The user asked for this. Deleting asks first; the rest starts at once.
     pub fn request(&mut self, action: FileAction) {
-        let destructive = matches!(action, FileAction::Trash(_) | FileAction::Delete(_));
+        let destructive = matches!(
+            action,
+            FileAction::Trash(_)
+                | FileAction::Delete(_)
+                | FileAction::Purge(_)
+                | FileAction::EmptyTrash(_)
+        );
         if destructive && self.confirm.is_none() {
             self.confirm = Some(Confirm { action });
         } else if !destructive {
@@ -169,12 +217,14 @@ impl Jobs {
             action,
             FileAction::Rename { .. } | FileAction::NewFolder { .. } | FileAction::NewFile { .. }
         );
+        let cut = matches!(&action, FileAction::Paste { list, .. } if list.mode == Mode::Cut);
         let job = self.engine.submit(request);
         self.active.insert(
             job,
             Active {
                 label: action.label_key(),
                 quiet,
+                cut,
                 created,
                 progress: None,
             },
@@ -193,6 +243,12 @@ impl Jobs {
             Some(c) if yes => self.submit(c.action),
             _ => {}
         }
+    }
+
+    /// The engine waits for an answer (conflict or failure).
+    #[cfg(test)]
+    pub fn question_pending(&self) -> bool {
+        !self.questions.is_empty()
     }
 
     pub fn has_active(&self) -> bool {
@@ -246,6 +302,9 @@ impl Jobs {
         let clean = report.outcome == Outcome::Completed && report.failures.is_empty();
         match report.outcome {
             _ if clean => {
+                if active.cut {
+                    self.notices.push(Notice::CutPasted);
+                }
                 if let Some(path) = active.created {
                     self.notices.push(Notice::Created(path));
                 } else if !active.quiet {
@@ -311,20 +370,35 @@ impl Jobs {
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(confirm) = &self.confirm else { return };
         let (targets, permanent) = match &confirm.action {
-            FileAction::Trash(t) => (t, false),
-            FileAction::Delete(t) => (t, true),
+            FileAction::Trash(t) => (t.as_slice(), false),
+            FileAction::Delete(t) | FileAction::Purge(t) => (t.as_slice(), true),
+            FileAction::EmptyTrash(_) => (&[][..], true),
             _ => {
                 self.confirm = None;
                 return;
             }
         };
+        let emptying = matches!(confirm.action, FileAction::EmptyTrash(_));
         let name = targets
             .first()
-            .and_then(|t| t.path.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
+            .map(|t| {
+                if t.name.is_empty() {
+                    t.path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    t.name.clone()
+                }
+            })
             .unwrap_or_default();
         let count = targets.len().to_string();
         let (title, ask, button) = match (permanent, targets.len() == 1) {
+            _ if emptying => (
+                "confirm.empty.title",
+                t("confirm.empty.ask").to_owned(),
+                "confirm.empty.button",
+            ),
             (false, true) => (
                 "confirm.trash.title",
                 tf("confirm.trash.one", &[("name", &name)]),
@@ -598,9 +672,8 @@ fn operation_key(op: &Operation) -> &'static str {
         Operation::Rename { .. } => "job.rename",
         Operation::Copy { .. } => "job.copy",
         Operation::Move { .. } => "job.move",
-        Operation::Delete { .. } | Operation::Purge { .. } | Operation::EmptyTrash { .. } => {
-            "job.delete"
-        }
+        Operation::Delete { .. } | Operation::Purge { .. } => "job.delete",
+        Operation::EmptyTrash { .. } => "job.empty_trash",
         Operation::Trash { .. } => "job.trash",
         Operation::Restore { .. } => "job.restore",
     }

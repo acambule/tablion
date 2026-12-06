@@ -15,7 +15,7 @@ use kit_tasks::{Event, Job, Outcome, Spec, TaskHandle, TaskId, Tasks, Wake};
 
 use crate::entry::{Entry, LoadError};
 use crate::mounts::Mounts;
-use crate::read::{BATCH, DirMsg, read_folder};
+use crate::read::{BATCH, DirMsg, read_folder, read_trash};
 use crate::watch::Watch;
 
 /// Number of a request. A later request has a greater number.
@@ -73,6 +73,12 @@ pub struct Fs {
     current: HashMap<PathBuf, TaskHandle>,
     watch: Option<Watch>,
     wake: Wake,
+    /// The trash folders to list instead of searching the mounts (tests).
+    trashes_given: Option<Vec<PathBuf>>,
+    /// The trash folders the last listing of the trash location was made from.
+    trash_known: Vec<PathBuf>,
+    /// The folders actually watched in place of the trash location (`files` and `info`).
+    trash_watched: HashSet<PathBuf>,
 }
 
 impl Fs {
@@ -89,6 +95,9 @@ impl Fs {
             current: HashMap::new(),
             watch: None,
             wake,
+            trashes_given: None,
+            trash_known: Vec::new(),
+            trash_watched: HashSet::new(),
         };
         fs.refresh_mounts();
         fs
@@ -102,6 +111,12 @@ impl Fs {
     /// How many entries make one [`FsEvent::Batch`]. For tests.
     pub fn set_batch(&mut self, batch: usize) {
         self.batch = batch.max(1);
+    }
+
+    /// Lists these trash folders for the trash location instead of searching the mounts. For
+    /// tests, so that they never look at the trash of the user.
+    pub fn set_trashes(&mut self, trashes: Vec<PathBuf>) {
+        self.trashes_given = Some(trashes);
     }
 
     /// Reads the table of mount points again (in the background).
@@ -120,11 +135,19 @@ impl Fs {
         self.cancel(path);
         let generation = Generation(self.next);
         self.next += 1;
-        let spec = Spec::lane(self.mounts.lane(path)).with_deadline(self.deadline);
         let (dir, ids, batch) = (path.to_owned(), Arc::clone(&self.ids), self.batch);
-        let handle = self.tasks.spawn(spec, move |job: &Job<DirMsg>| {
-            read_folder(job, &dir, &ids, batch)
-        });
+        let handle = if crate::trash::is_location(path) {
+            let spec = Spec::lane("fs-trash").with_deadline(self.deadline);
+            let (given, mounts) = (self.trashes_given.clone(), self.mounts.clone());
+            self.tasks.spawn(spec, move |job: &Job<DirMsg>| {
+                read_trash(job, given.clone(), &mounts, &ids, batch)
+            })
+        } else {
+            let spec = Spec::lane(self.mounts.lane(path)).with_deadline(self.deadline);
+            self.tasks.spawn(spec, move |job: &Job<DirMsg>| {
+                read_folder(job, &dir, &ids, batch)
+            })
+        };
         self.requests.insert(
             handle.id(),
             Request {
@@ -163,15 +186,40 @@ impl Fs {
         if self.watch.is_none() && !paths.is_empty() {
             self.watch = Watch::new(Arc::clone(&self.wake));
         }
+        // The trash location is not a folder: what is watched are the `files` and `info`
+        // folders of the trash folders it was listed from.
+        let mut real: HashSet<PathBuf> = paths
+            .iter()
+            .filter(|p| !crate::trash::is_location(p))
+            .cloned()
+            .collect();
+        self.trash_watched.clear();
+        if paths.iter().any(|p| crate::trash::is_location(p)) {
+            for trash in &self.trash_known {
+                for sub in ["files", "info"] {
+                    self.trash_watched.insert(trash.join(sub));
+                }
+            }
+            real.extend(self.trash_watched.iter().cloned());
+        }
         if let Some(watch) = self.watch.as_mut() {
-            watch.set(paths);
+            watch.set(&real);
         }
     }
 
     /// Whether changes of the folder are reported. If not (no room for another watch, no
     /// support on that drive), whoever shows it has to read it again from time to time.
     pub fn is_watched(&self, path: &Path) -> bool {
-        self.watch.as_ref().is_some_and(|w| w.is_watched(path))
+        let Some(watch) = &self.watch else {
+            return false;
+        };
+        if crate::trash::is_location(path) {
+            // Nothing to watch while no trash folder exists: the view reads it again now and
+            // then, and finds the first entry that way.
+            return !self.trash_watched.is_empty()
+                && self.trash_watched.iter().all(|p| watch.is_watched(p));
+        }
+        watch.is_watched(path)
     }
 
     /// Takes the answers that are waiting (at most `max` task events) and checks the deadlines.
@@ -186,13 +234,20 @@ impl Fs {
             }
         }
         if let Some(watch) = &self.watch {
-            out.extend(
-                watch
-                    .changed()
-                    .into_iter()
-                    .filter(|p| watch.is_watched(p))
-                    .map(|path| FsEvent::Changed { path }),
-            );
+            let mut trash_changed = false;
+            for path in watch.changed().into_iter().filter(|p| watch.is_watched(p)) {
+                if self.trash_watched.contains(&path) {
+                    // Both folders of a trash change together: one event for the location.
+                    if !trash_changed {
+                        trash_changed = true;
+                        out.push(FsEvent::Changed {
+                            path: crate::trash::location(),
+                        });
+                    }
+                } else {
+                    out.push(FsEvent::Changed { path });
+                }
+            }
         }
         out
     }
@@ -200,6 +255,7 @@ impl Fs {
     fn message(&mut self, id: TaskId, message: DirMsg, out: &mut Vec<FsEvent>) {
         match message {
             DirMsg::Mounts(mounts) => self.mounts = mounts,
+            DirMsg::Trashes(trashes) => self.trash_known = trashes,
             DirMsg::Batch(entries) => {
                 if let Some(r) = self.requests.get(&id) {
                     out.push(FsEvent::Batch {

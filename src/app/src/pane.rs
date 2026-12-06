@@ -16,7 +16,7 @@ use kit_pathbar::{PathBar, PathBarEvent};
 use kit_tasks::Wake;
 use tablion_core::TabState;
 
-use crate::fileops::{FileAction, Target, is_temporary};
+use crate::fileops::{ClipAction, FileAction, Target, is_temporary};
 
 /// Answers of the readers taken in per frame.
 const EVENTS_PER_FRAME: usize = 256;
@@ -32,6 +32,8 @@ pub enum PaneEvent {
     NewTab(PathBuf),
     /// The user asks to change files.
     File(FileAction),
+    /// The user asks of the clipboard.
+    Clip(ClipAction),
 }
 
 /// How often a folder that cannot be watched is read again.
@@ -50,6 +52,8 @@ pub struct Summary {
     pub bytes: u64,
     pub state: Status,
     pub zoom: f32,
+    /// The folder is one the system cleans up: Delete removes for good there.
+    pub temporary: bool,
 }
 
 /// How the folder is shown.
@@ -98,6 +102,8 @@ pub struct Pane {
     /// A new entry that gets a field for its name as soon as the list shows it, and since when
     /// it is waited for.
     rename_wanted: Option<(PathBuf, Instant)>,
+    /// Where the context menu is open, if it is.
+    menu: Option<egui::Pos2>,
 }
 
 impl Pane {
@@ -113,12 +119,14 @@ impl Pane {
             view: ViewMode::default(),
             unwatched_since: Instant::now(),
             rename_wanted: None,
+            menu: None,
             icons: IconManager::new(),
             history: History::new(start),
             show_hidden: false,
             sort: Sort::default(),
         };
         pane.tree.set_show_hidden(false);
+        pane.sync_location();
         // The keyboard is in the list from the start.
         pane.table.focus();
         pane
@@ -153,6 +161,7 @@ impl Pane {
                 .zoom
                 .clamp(kit_fileview::MIN_ZOOM, kit_fileview::MAX_ZOOM),
         );
+        pane.sync_location();
         pane.table.restore(state.selected.clone(), state.scroll);
         pane.grid.restore(state.selected.clone(), state.scroll);
         pane
@@ -243,11 +252,18 @@ impl Pane {
         );
         self.tree.set_show_hidden(self.show_hidden);
         self.tree.set_sort(self.sort);
+        self.sync_location();
         self.grid.reset(select.clone());
         self.table.reset(select);
     }
 
     pub fn go(&mut self, to: PathBuf) {
+        // The folder of the home trash is the trash: with its original names and places.
+        let to = if kit_fs::trash::home_trash().is_some_and(|t| to == t.join("files") || to == t) {
+            kit_fs::trash::location()
+        } else {
+            to
+        };
         if self.pinned {
             self.events.push(PaneEvent::NewTab(to));
             return;
@@ -388,6 +404,7 @@ impl Pane {
             bytes,
             state: self.tree.status(self.tree.root()),
             zoom: self.zoom(),
+            temporary: is_temporary(self.history.current()),
         }
     }
 
@@ -431,6 +448,8 @@ impl Pane {
             "view.columnSize" => Some(Column::Size),
             "view.columnKind" => Some(Column::Kind),
             "view.columnModified" => Some(Column::Modified),
+            "view.columnOriginal" => Some(Column::Original),
+            "view.columnDeleted" => Some(Column::Deleted),
             _ => None,
         }
     }
@@ -441,20 +460,38 @@ impl Pane {
             "view.sortSize" => Some(SortKey::Size),
             "view.sortKind" => Some(SortKey::Kind),
             "view.sortModified" => Some(SortKey::Modified),
+            "view.sortOriginal" => Some(SortKey::Original),
+            "view.sortDeleted" => Some(SortKey::Deleted),
             _ => None,
         }
     }
 
     pub fn enabled(&self, command: &str) -> Option<bool> {
+        let trash = self.is_trash();
+        let selected = !self.selection().is_empty();
         match command {
             "nav.back" => Some(self.can_back()),
             "nav.forward" => Some(self.can_forward()),
             "nav.up" => Some(self.can_up()),
-            "file.rename" => Some(self.selection().len() == 1),
-            "file.trash" | "file.delete" | "file.duplicate" => Some(!self.selection().is_empty()),
-            "file.newFolder" | "file.newFile" => Some(true),
+            "nav.trash" => Some(!trash),
+            // The trash holds entries under the names it gave them: nothing to rename, nothing
+            // to put into it, nothing to cut out of it (the info files would be left behind).
+            "file.rename" => Some(!trash && self.selection().len() == 1),
+            "file.duplicate" | "file.link" | "file.cut" => Some(!trash && selected),
+            "file.newFolder" | "file.newFile" | "file.paste" => Some(!trash),
+            "file.trash" | "file.delete" | "file.copy" => Some(selected),
+            "file.restore" => Some(trash && selected),
+            "file.emptyTrash" => Some(trash && self.can_empty_trash()),
             // Columns belong to the details only.
-            _ if Self::column_of(command).is_some() => Some(self.view == ViewMode::Details),
+            _ if Self::column_of(command).is_some() => {
+                let offered = Self::column_of(command).is_some_and(|c| self.table.offered(c));
+                Some(self.view == ViewMode::Details && offered)
+            }
+            _ if Self::sort_key_of(command).is_some() => Some(match Self::sort_key_of(command) {
+                Some(SortKey::Original | SortKey::Deleted) => trash,
+                Some(SortKey::Modified) => !trash,
+                _ => true,
+            }),
             _ => None,
         }
     }
@@ -498,6 +535,7 @@ impl Pane {
             "nav.forward" => self.forward(),
             "nav.up" => self.up(),
             "nav.location" => self.edit_location(),
+            "nav.trash" => self.go(kit_fs::trash::location()),
             "view.refresh" => self.refresh(),
             "view.hidden" => self.toggle_hidden(),
             "view.details" => self.set_view(ViewMode::Details),
@@ -517,6 +555,46 @@ impl Pane {
             _ => return false,
         }
         true
+    }
+
+    /// Lists these trash folders for the trash location instead of searching the system
+    /// (tests, so that they never look at the trash of the user).
+    pub fn set_trashes(&mut self, trashes: &[PathBuf]) {
+        self.fs.set_trashes(trashes.to_vec());
+    }
+
+    /// Whether the pane shows the trash, not a folder.
+    pub fn is_trash(&self) -> bool {
+        kit_fs::trash::is_location(self.history.current())
+    }
+
+    /// The trash can be emptied when it has been read completely (R9: nothing is deleted on
+    /// the strength of a listing with holes) and holds something.
+    fn can_empty_trash(&self) -> bool {
+        self.tree.status(self.history.current()) == Status::Ready
+            && !self.trash_folders().is_empty()
+    }
+
+    /// The trash folders the entries shown come from.
+    fn trash_folders(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = self
+            .tree
+            .rows_cached()
+            .iter()
+            .filter_map(|r| r.trash.as_ref().map(|t| t.trash.clone()))
+            .collect();
+        folders.sort();
+        folders.dedup();
+        folders
+    }
+
+    /// What depends on where the pane is: the columns of the list, and whether names can be
+    /// changed in it.
+    fn sync_location(&mut self) {
+        let trash = self.is_trash();
+        self.table.set_trash(trash);
+        self.table.set_rename_allowed(!trash);
+        self.grid.set_rename_allowed(!trash);
     }
 
     /// Selects the entries with these names, and only them.
@@ -563,12 +641,46 @@ impl Pane {
             .unwrap_or_else(|| base.to_owned())
     }
 
+    /// The commands of the trash: what is done to entries in it.
+    fn trash_command(&mut self, command: &str) -> bool {
+        let targets = self.targets();
+        let action = match command {
+            // Nothing selected, nothing done (R5).
+            "file.trash" | "file.delete" | "file.restore" | "file.copy" if targets.is_empty() => {
+                return true;
+            }
+            // In the trash, "delete" is the end: for good, after asking.
+            "file.trash" | "file.delete" => FileAction::Purge(targets),
+            "file.restore" => FileAction::Restore(targets),
+            "file.emptyTrash" if self.can_empty_trash() => {
+                FileAction::EmptyTrash(self.trash_folders())
+            }
+            "file.copy" => {
+                let paths = targets.into_iter().map(|t| t.path).collect();
+                self.events.push(PaneEvent::Clip(ClipAction::Copy(paths)));
+                return true;
+            }
+            // Not possible here (rename, duplicate, cut, new, paste): the command is off.
+            "file.emptyTrash" | "file.rename" | "file.duplicate" | "file.link" | "file.cut"
+            | "file.newFolder" | "file.newFile" | "file.paste" => return true,
+            _ => return false,
+        };
+        self.events.push(PaneEvent::File(action));
+        true
+    }
+
     /// A name is being typed into a field of the list.
     pub fn is_renaming(&self) -> bool {
         match self.view {
             ViewMode::Details => self.table.is_renaming(),
             ViewMode::Icons | ViewMode::Compact => self.grid.is_renaming(),
         }
+    }
+
+    /// Shows these entries faded (cut, not pasted yet).
+    pub fn set_dimmed(&mut self, paths: &std::collections::HashSet<PathBuf>) {
+        self.table.set_dimmed(paths.clone());
+        self.grid.set_dimmed(paths.clone());
     }
 
     /// Puts a field for the name on the entry, as soon as it is in the list.
@@ -594,6 +706,9 @@ impl Pane {
     }
 
     fn file_command(&mut self, command: &str) -> bool {
+        if self.is_trash() {
+            return self.trash_command(command);
+        }
         let folder = self.history.current().to_owned();
         let targets = self.targets();
         let action = match command {
@@ -607,11 +722,29 @@ impl Pane {
                 return true;
             }
             // Nothing selected, nothing done (R5).
-            "file.trash" | "file.delete" | "file.duplicate" if targets.is_empty() => return true,
+            "file.trash" | "file.delete" | "file.duplicate" | "file.link" if targets.is_empty() => {
+                return true;
+            }
+            "file.copy" | "file.cut" if targets.is_empty() => return true,
+            "file.copy" | "file.cut" => {
+                let paths = targets.into_iter().map(|t| t.path).collect();
+                let action = if command == "file.copy" {
+                    ClipAction::Copy(paths)
+                } else {
+                    ClipAction::Cut(paths)
+                };
+                self.events.push(PaneEvent::Clip(action));
+                return true;
+            }
+            "file.paste" => {
+                self.events.push(PaneEvent::Clip(ClipAction::Paste(folder)));
+                return true;
+            }
             "file.trash" if is_temporary(&folder) => FileAction::Delete(targets),
             "file.trash" => FileAction::Trash(targets),
             "file.delete" => FileAction::Delete(targets),
             "file.duplicate" => FileAction::Duplicate { folder, targets },
+            "file.link" => FileAction::Link { folder, targets },
             "file.newFolder" => FileAction::NewFolder {
                 name: self.free_name(t("file.new_folder.name")),
                 folder,
@@ -673,6 +806,7 @@ impl Pane {
                     self.can_forward(),
                 ),
                 ("nav.up", "nav.up", "command.nav.up", self.can_up()),
+                ("nav.trash", "trash", "command.nav.trash", !self.is_trash()),
                 ("view.refresh", "refresh", "command.view.refresh", true),
             ];
             for (command, icon, tip, enabled) in buttons {
@@ -707,6 +841,8 @@ impl Pane {
         let button = icon_button(ui, &mut self.icons, icon, t("pane.view"), true, false);
         let (view, sort, hidden) = (self.view, self.sort, self.show_hidden);
         let visible = |c: Column| self.table.is_visible(c);
+        let offered = |c: Column| self.table.offered(c);
+        let trash = self.is_trash();
         let mut pick = |command: &'static str| out.push(PaneEvent::Command(command));
         egui::Popup::menu(&button).show(|ui| {
             for (mode, command) in [
@@ -729,10 +865,18 @@ impl Pane {
                     (SortKey::Size, "view.sortSize"),
                     (SortKey::Kind, "view.sortKind"),
                     (SortKey::Modified, "view.sortModified"),
+                    (SortKey::Original, "view.sortOriginal"),
+                    (SortKey::Deleted, "view.sortDeleted"),
                 ] {
-                    if ui
-                        .radio(sort.key == key, t(&format!("command.{command}")))
-                        .clicked()
+                    let offered = match key {
+                        SortKey::Original | SortKey::Deleted => trash,
+                        SortKey::Modified => !trash,
+                        _ => true,
+                    };
+                    if offered
+                        && ui
+                            .radio(sort.key == key, t(&format!("command.{command}")))
+                            .clicked()
                     {
                         pick(command);
                     }
@@ -751,10 +895,13 @@ impl Pane {
                         (Column::Size, "view.columnSize"),
                         (Column::Kind, "view.columnKind"),
                         (Column::Modified, "view.columnModified"),
+                        (Column::Original, "view.columnOriginal"),
+                        (Column::Deleted, "view.columnDeleted"),
                     ] {
-                        if ui
-                            .checkbox(&mut visible(column), t(column.title()))
-                            .clicked()
+                        if offered(column)
+                            && ui
+                                .checkbox(&mut visible(column), t(column.title()))
+                                .clicked()
                         {
                             pick(command);
                         }
@@ -810,6 +957,8 @@ impl Pane {
                 TableEvent::Sorted(sort) => self.sort = sort,
                 TableEvent::Retry => self.refresh(),
                 TableEvent::Selected => {}
+                TableEvent::Context(pos) => self.menu = Some(pos),
+                TableEvent::Rename { .. } if self.is_trash() => {}
                 TableEvent::Rename { path, new_name } => {
                     let target = self
                         .tree
@@ -823,8 +972,87 @@ impl Pane {
                 }
             }
         }
+        self.context_menu(ui, &mut out);
         out.append(&mut self.events);
         out
+    }
+
+    /// The commands of the context menu; `None` is a separator.
+    fn menu_items(&self) -> Vec<Option<&'static str>> {
+        let on_entry = !self.selection().is_empty();
+        let items: &[Option<&'static str>] = match (self.is_trash(), on_entry) {
+            (true, true) => &[
+                Some("file.restore"),
+                Some("file.copy"),
+                Some("file.delete"),
+                None,
+                Some("file.emptyTrash"),
+            ],
+            (true, false) => &[Some("file.emptyTrash")],
+            (false, true) => &[
+                Some("file.cut"),
+                Some("file.copy"),
+                Some("file.paste"),
+                None,
+                Some("file.rename"),
+                Some("file.duplicate"),
+                Some("file.link"),
+                None,
+                Some("file.trash"),
+                Some("file.delete"),
+            ],
+            (false, false) => &[
+                Some("file.newFolder"),
+                Some("file.newFile"),
+                None,
+                Some("file.paste"),
+            ],
+        };
+        items.to_vec()
+    }
+
+    /// The menu of the secondary button: it only hands commands to the application.
+    fn context_menu(&mut self, ui: &mut Ui, out: &mut Vec<PaneEvent>) {
+        let Some(pos) = self.menu else {
+            return;
+        };
+        let items = self.menu_items();
+        let mut chosen = None;
+        let area = egui::Area::new(ui.id().with("context-menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(180.0);
+                    ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+                        for item in &items {
+                            let Some(command) = item else {
+                                ui.separator();
+                                continue;
+                            };
+                            let enabled = self.enabled(command).unwrap_or(true);
+                            let label = t(&format!("command.{command}")).to_string();
+                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                chosen = Some(*command);
+                            }
+                        }
+                    });
+                });
+            });
+        let outside = ui.input(|i| {
+            let pressed = i.pointer.primary_pressed();
+            let inside = i
+                .pointer
+                .interact_pos()
+                .is_some_and(|p| area.response.rect.contains(p));
+            (pressed && !inside) || i.key_pressed(egui::Key::Escape)
+        });
+        if let Some(command) = chosen {
+            out.push(PaneEvent::Command(command));
+        }
+        if chosen.is_some() || outside {
+            self.menu = None;
+        }
     }
 }
 
@@ -833,6 +1061,7 @@ fn target_of(row: &kit_fs::Row) -> Target {
         path: row.path.clone(),
         ident: row.ident,
         is_dir: row.kind == kit_fs::Kind::Dir,
+        name: row.label.clone(),
     }
 }
 
@@ -843,6 +1072,8 @@ pub fn sort_key_name(key: SortKey) -> &'static str {
         SortKey::Size => "size",
         SortKey::Kind => "kind",
         SortKey::Modified => "modified",
+        SortKey::Original => "original",
+        SortKey::Deleted => "deleted",
     }
 }
 
@@ -852,6 +1083,8 @@ pub fn sort_key_from_name(name: &str) -> SortKey {
         "size" => SortKey::Size,
         "kind" => SortKey::Kind,
         "modified" => SortKey::Modified,
+        "original" => SortKey::Original,
+        "deleted" => SortKey::Deleted,
         _ => SortKey::Name,
     }
 }
@@ -879,5 +1112,21 @@ mod tests {
             assert_eq!(pane.view(), view);
             assert_eq!(pane.zoom(), 2.0);
         }
+    }
+
+    #[test]
+    fn the_context_menu_offers_what_fits_the_place() {
+        let pane = Pane::new(PathBuf::from("/"), Arc::new(|| {}));
+        // Nothing selected: what makes something new.
+        let empty = pane.menu_items();
+        assert!(empty.contains(&Some("file.newFolder")));
+        assert!(!empty.contains(&Some("file.trash")));
+        // Every offered command is one the pane knows.
+        for command in empty.iter().flatten() {
+            assert!(pane.enabled(command).is_some(), "{command}");
+        }
+        assert!(!pane.summary().temporary);
+        let tmp = Pane::new(PathBuf::from("/tmp/x"), Arc::new(|| {}));
+        assert!(tmp.summary().temporary);
     }
 }

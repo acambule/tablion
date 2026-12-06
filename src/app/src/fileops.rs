@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use kit_clipboard::{FileList, Mode};
+
 /// An entry as the user saw it in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
@@ -11,6 +13,8 @@ pub struct Target {
     /// Device and inode of the entry when the folder was read.
     pub ident: Option<(u64, u64)>,
     pub is_dir: bool,
+    /// The name shown (in the trash it is the original one, not the stored one).
+    pub name: String,
 }
 
 /// A change of files that the user asked for.
@@ -29,6 +33,11 @@ pub enum FileAction {
         folder: PathBuf,
         targets: Vec<Target>,
     },
+    /// Symbolic links in `folder`, pointing to the targets.
+    Link {
+        folder: PathBuf,
+        targets: Vec<Target>,
+    },
     NewFolder {
         folder: PathBuf,
         name: String,
@@ -37,6 +46,26 @@ pub enum FileAction {
         folder: PathBuf,
         name: String,
     },
+    /// Out of the trash, to where the entries came from.
+    Restore(Vec<Target>),
+    /// Entries of the trash, deleted for good.
+    Purge(Vec<Target>),
+    /// Everything in these trash folders, deleted for good.
+    EmptyTrash(Vec<PathBuf>),
+    /// What the clipboard holds, into a folder: copied, or moved if it was cut.
+    Paste {
+        folder: PathBuf,
+        list: FileList,
+    },
+}
+
+/// What the user asked of the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipAction {
+    Copy(Vec<PathBuf>),
+    Cut(Vec<PathBuf>),
+    /// Into this folder.
+    Paste(PathBuf),
 }
 
 impl FileAction {
@@ -47,8 +76,14 @@ impl FileAction {
             Self::Trash(_) => "job.trash",
             Self::Delete(_) => "job.delete",
             Self::Duplicate { .. } => "job.duplicate",
+            Self::Link { .. } => "job.link",
             Self::NewFolder { .. } => "job.new_folder",
             Self::NewFile { .. } => "job.new_file",
+            Self::Restore(_) => "job.restore",
+            Self::Purge(_) => "job.delete",
+            Self::EmptyTrash(_) => "job.empty_trash",
+            Self::Paste { list, .. } if list.mode == Mode::Cut => "job.move",
+            Self::Paste { .. } => "job.copy",
         }
     }
 }

@@ -27,6 +27,8 @@ serde_json = "1"
 kit-fileview = { path = "../kit/kit-fileview" }
 kit-fileops = { path = "../kit/kit-fileops" }
 kit-fs = { path = "../kit/kit-fs" }
+kit-clipboard = { path = "../kit/kit-clipboard" }
+raw-window-handle = "0.6"
 kit-pathbar = { path = "../kit/kit-pathbar" }
 kit-icons = { path = "../kit/kit-icons" }
 kit-terminal-view = { path = "../kit/kit-terminal-view", optional = true }

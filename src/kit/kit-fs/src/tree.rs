@@ -4,9 +4,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use crate::entry::{Entry, EntryId, Kind, Link, LoadError};
+use crate::entry::{Entry, EntryId, Kind, Link, LoadError, TrashMeta};
 use crate::exclude::Excludes;
 use crate::service::{End, Fs, FsEvent, Generation};
 use crate::sort::{Sort, sort_entries_by};
@@ -51,6 +52,8 @@ pub struct Row {
     pub hidden: bool,
     /// Device and inode of the entry itself; see `Entry::ident`.
     pub ident: Option<(u64, u64)>,
+    /// What the trash knows; only in the trash location.
+    pub trash: Option<Arc<TrashMeta>>,
 }
 
 struct Folder {
@@ -269,7 +272,10 @@ impl FolderTree {
             .iter()
             .filter(|e| (show_hidden || !e.hidden) && !excludes.matches(&e.label))
         {
-            let path = dir.join(&e.name);
+            let path = match &e.trash {
+                Some(meta) => meta.stored.clone(),
+                None => dir.join(&e.name),
+            };
             if e.kind != Kind::Dir {
                 out.push(Row {
                     id: e.id,
@@ -284,6 +290,7 @@ impl FolderTree {
                     modified: e.modified,
                     hidden: e.hidden,
                     ident: e.ident,
+                    trash: e.trash.clone(),
                 });
                 continue;
             }
@@ -309,6 +316,7 @@ impl FolderTree {
                 modified: e.modified,
                 hidden: e.hidden,
                 ident: e.ident,
+                trash: e.trash.clone(),
             });
             if expanded {
                 self.push_children(fs, &path, depth + 1, out);

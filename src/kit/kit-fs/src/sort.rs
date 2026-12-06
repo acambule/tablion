@@ -48,6 +48,10 @@ pub enum SortKey {
     /// The extension, then the name.
     Kind,
     Modified,
+    /// Where an entry of the trash came from.
+    Original,
+    /// When an entry was put in the trash.
+    Deleted,
 }
 
 /// How a listing is sorted. Folders always come first; `descending` turns each group around.
@@ -88,6 +92,14 @@ pub fn sort_entries_by(entries: &mut [Entry], sort: Sort) {
                 .cmp(&b.extension().map(str::to_lowercase))
                 .then_with(by_name),
             SortKey::Modified => a.modified.cmp(&b.modified).then_with(by_name),
+            SortKey::Original => {
+                let origin = |e: &Entry| e.trash.as_ref().and_then(|t| t.original.clone());
+                origin(a).cmp(&origin(b)).then_with(by_name)
+            }
+            SortKey::Deleted => {
+                let when = |e: &Entry| e.trash.as_ref().and_then(|t| t.deleted);
+                when(a).cmp(&when(b)).then_with(by_name)
+            }
         };
         let main = if sort.descending {
             main.reverse()

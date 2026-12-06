@@ -68,6 +68,10 @@ impl History {
 
     /// The folder above, if there is one.
     pub fn parent(&self) -> Option<PathBuf> {
+        // The trash is a place of its own: nothing is above it.
+        if kit_fs::trash::is_location(&self.current) {
+            return None;
+        }
         self.current.parent().map(Path::to_owned)
     }
 

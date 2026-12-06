@@ -121,11 +121,15 @@ impl Harness {
     }
 
     fn press(&mut self, at: Pos2, modifiers: Modifiers) {
+        self.press_with(at, modifiers, PointerButton::Primary);
+    }
+
+    fn press_with(&mut self, at: Pos2, modifiers: Modifiers, button: PointerButton) {
         self.frame(vec![Event::PointerMoved(at)], modifiers);
         self.frame(
             vec![Event::PointerButton {
                 pos: at,
-                button: PointerButton::Primary,
+                button,
                 pressed: true,
                 modifiers,
             }],
@@ -134,7 +138,7 @@ impl Harness {
         self.frame(
             vec![Event::PointerButton {
                 pos: at,
-                button: PointerButton::Primary,
+                button,
                 pressed: false,
                 modifiers,
             }],
@@ -476,4 +480,29 @@ fn the_zoom_stays_between_half_and_three_times_and_scales_the_rows() {
     h.frame(vec![Event::PointerMoved(pos2(5.0, 5.0))], Modifiers::NONE);
     h.frame(vec![Event::Zoom(2.0)], CTRL);
     assert_eq!(h.table.zoom(), 1.0);
+}
+
+#[test]
+fn the_secondary_button_selects_what_is_under_it_and_asks_for_a_menu() {
+    let mut h = Harness::new(&["a", "b", "c"], &[]);
+    h.click_row(0, Modifiers::NONE);
+    // On another entry: that one is selected, and the application is asked for a menu there.
+    let at = h.row_pos(2, 40.0);
+    h.press_with(at, Modifiers::NONE, PointerButton::Secondary);
+    assert_eq!(h.selected(), ["c"]);
+    assert!(h.seen.contains(&TableEvent::Context(at)));
+    // On an entry that is selected already: the selection stays (several can be selected).
+    h.click_row(0, Modifiers::NONE);
+    h.click_row(1, CTRL);
+    h.seen.clear();
+    let at = h.row_pos(1, 40.0);
+    h.press_with(at, Modifiers::NONE, PointerButton::Secondary);
+    assert_eq!(h.selected(), ["a", "b"]);
+    assert!(h.seen.contains(&TableEvent::Context(at)));
+    // On the empty place below: nothing is selected, and there is a menu for the folder.
+    let below = pos2(h.row_pos(0, 0.0).x + 300.0, h.table.last_view.max.y - 10.0);
+    h.seen.clear();
+    h.press_with(below, Modifiers::NONE, PointerButton::Secondary);
+    assert!(h.selected().is_empty());
+    assert!(h.seen.contains(&TableEvent::Context(below)));
 }

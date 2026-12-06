@@ -5,6 +5,7 @@
 //! it changes nothing on the disk. Only the visible rows are drawn, so a folder with a hundred
 //! thousand entries costs no more than one with a hundred.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use kit_app::egui::{self, Align2, Color32, FontId, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
@@ -13,7 +14,7 @@ use kit_fs::{EntryId, FileIcon, FolderTree, Fs, Kind, Link, Row, Sort, SortKey, 
 use kit_icons::IconManager;
 
 use crate::chrome;
-use crate::format::{date_text, kind_text, size_text};
+use crate::format::{date_text, deleted_text, kind_text, size_text};
 use crate::rename::{self, Ended, Renaming};
 use crate::selection::{Mods, Selection, TypeAhead};
 use crate::view::{CHEVRON, ICON, INDENT, PAD, mark, paint_icon_scaled, tone_color};
@@ -25,10 +26,26 @@ pub enum Column {
     Size,
     Kind,
     Modified,
+    /// Where an entry of the trash came from (only shown in the trash).
+    Original,
+    /// When an entry was put in the trash (only shown in the trash).
+    Deleted,
 }
 
 impl Column {
-    pub const ALL: [Column; 4] = [Column::Name, Column::Size, Column::Kind, Column::Modified];
+    pub const ALL: [Column; 6] = [
+        Column::Name,
+        Column::Size,
+        Column::Kind,
+        Column::Modified,
+        Column::Original,
+        Column::Deleted,
+    ];
+
+    /// Whether the column belongs to the trash only.
+    pub fn trash_only(self) -> bool {
+        matches!(self, Column::Original | Column::Deleted)
+    }
 
     /// The sort order this column stands for.
     pub fn key(self) -> SortKey {
@@ -37,6 +54,8 @@ impl Column {
             Column::Size => SortKey::Size,
             Column::Kind => SortKey::Kind,
             Column::Modified => SortKey::Modified,
+            Column::Original => SortKey::Original,
+            Column::Deleted => SortKey::Deleted,
         }
     }
 
@@ -47,6 +66,8 @@ impl Column {
             Column::Size => "table.size",
             Column::Kind => "table.kind",
             Column::Modified => "table.modified",
+            Column::Original => "table.original",
+            Column::Deleted => "table.deleted",
         }
     }
 
@@ -56,6 +77,8 @@ impl Column {
             Column::Size => 80.0,
             Column::Kind => 120.0,
             Column::Modified => 140.0,
+            Column::Original => 260.0,
+            Column::Deleted => 140.0,
         }
     }
 }
@@ -68,7 +91,7 @@ struct Col {
 }
 
 /// What the user wants from the table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TableEvent {
     /// A file was opened (double click, Enter).
     Open(PathBuf),
@@ -82,6 +105,9 @@ pub enum TableEvent {
     Retry,
     /// A name was typed into the field of an entry and accepted: the application renames.
     Rename { path: PathBuf, new_name: String },
+    /// The secondary button was pressed at this point (an entry under it is selected, an empty
+    /// place clears the selection): the application shows its menu there.
+    Context(egui::Pos2),
 }
 
 /// A press that may become a click, a drag of entries or a rubber band.
@@ -120,8 +146,14 @@ pub struct TableState {
     rename: Option<Renaming>,
     /// An entry to rename as soon as it is among the rows (a new folder).
     pending_rename: Option<PathBuf>,
+    /// Renaming in the list is off where entries have no names of their own to change (the trash).
+    rename_allowed: bool,
+    /// Entries that are shown faded: cut, and not yet pasted.
+    dimmed: HashSet<PathBuf>,
     /// The last click on an entry and when (seconds): a second, slow click renames.
     last_click: Option<(EntryId, f64)>,
+    /// The list shows the trash: the columns of the trash take the place of the date of change.
+    trash: bool,
 }
 
 impl Default for TableState {
@@ -152,13 +184,19 @@ impl Default for TableState {
             request_focus: false,
             rename: None,
             pending_rename: None,
+            rename_allowed: true,
+            dimmed: HashSet::new(),
             last_click: None,
+            trash: false,
         }
     }
 }
 
 /// How long after the first click a second one on the same entry starts renaming: not a
 /// double click any more, and not so late that it is a new visit.
+/// How strongly a cut entry is faded (the share of its colour that stays).
+pub(crate) const DIMMED: f32 = 0.45;
+
 pub(crate) const SLOW_CLICK: std::ops::Range<f64> = 0.6..3.0;
 
 /// The smallest and the largest zoom: 50 % to 300 %.
@@ -177,6 +215,30 @@ impl TableState {
             .iter()
             .find(|c| c.column == column)
             .is_some_and(|c| c.visible)
+    }
+
+    /// Whether the list shows the trash (see [`TableState::set_trash`]).
+    pub fn is_trash(&self) -> bool {
+        self.trash
+    }
+
+    /// Shows the columns of the trash (where an entry came from, when it was deleted) in place
+    /// of the date of change, or the usual ones again.
+    pub fn set_trash(&mut self, trash: bool) {
+        self.trash = trash;
+    }
+
+    /// Whether the column can be shown in this kind of list at all.
+    pub fn offered(&self, column: Column) -> bool {
+        match column {
+            Column::Original | Column::Deleted => self.trash,
+            Column::Modified => !self.trash,
+            _ => true,
+        }
+    }
+
+    fn shown(&self, col: &Col) -> bool {
+        col.visible && self.offered(col.column)
     }
 
     /// Shows or hides a column. The name is always there.
@@ -214,12 +276,31 @@ impl TableState {
 
     /// Starts renaming the entry with this path in a field, as soon as it is among the rows
     /// (a folder that was just made is not read yet). Nothing happens if it never shows up.
+    /// Allows renaming in the list (the default), or not.
+    pub fn set_rename_allowed(&mut self, allowed: bool) {
+        self.rename_allowed = allowed;
+        if !allowed {
+            self.pending_rename = None;
+            self.rename = None;
+        }
+    }
+
+    /// Shows these entries faded (cut, not pasted yet); an empty set shows everything as usual.
+    pub fn set_dimmed(&mut self, paths: HashSet<PathBuf>) {
+        self.dimmed = paths;
+    }
+
     pub fn begin_rename(&mut self, path: PathBuf) {
-        self.pending_rename = Some(path);
+        if self.rename_allowed {
+            self.pending_rename = Some(path);
+        }
     }
 
     /// Starts renaming the only selected entry; `false` if not exactly one is selected.
     pub fn begin_rename_selected(&mut self, tree: &FolderTree) -> bool {
+        if !self.rename_allowed {
+            return false;
+        }
         if self.selection.len() != 1 {
             return false;
         }
@@ -490,13 +571,13 @@ impl TableState {
         let others: f32 = self
             .cols
             .iter()
-            .filter(|c| c.visible && c.column != Column::Name)
+            .filter(|c| self.shown(c) && c.column != Column::Name)
             .map(|c| c.width)
             .sum();
         let name = (available - others - 12.0).max(160.0);
         self.cols
             .iter()
-            .filter(|c| c.visible)
+            .filter(|c| self.shown(c))
             .map(|c| {
                 (
                     c.column,
@@ -583,7 +664,7 @@ impl TableState {
             }
             response.context_menu(|ui| {
                 for other in Column::ALL {
-                    if other == Column::Name {
+                    if other == Column::Name || !self.offered(other) {
                         continue;
                     }
                     let mut shown = self.is_visible(other);
@@ -658,6 +739,13 @@ impl TableState {
         } else {
             plain
         };
+        let dimmed = self.dimmed.contains(&row.path);
+        let is_plain = color == plain;
+        let color = if dimmed {
+            color.gamma_multiply(DIMMED)
+        } else {
+            color
+        };
         let z = self.zoom;
         let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z);
         let cy = rect.center().y;
@@ -685,10 +773,15 @@ impl TableState {
                         );
                     }
                     let FileIcon { icon, tone } = file_icon(&row.label, is_dir, row.expanded);
-                    let tint = if color == plain {
+                    let tint = if is_plain {
                         tone_color(tone, visuals.dark_mode, plain)
                     } else {
                         color
+                    };
+                    let tint = if dimmed {
+                        tint.gamma_multiply(DIMMED)
+                    } else {
+                        tint
                     };
                     paint_icon_scaled(
                         ui,
@@ -727,6 +820,34 @@ impl TableState {
                         font.clone(),
                         color.gamma_multiply(0.85),
                     );
+                }
+                Column::Original => {
+                    // The folder it came from; the name is the one of the row.
+                    if let Some(place) = row
+                        .trash
+                        .as_ref()
+                        .and_then(|t| t.original.as_deref())
+                        .and_then(std::path::Path::parent)
+                    {
+                        clip.text(
+                            pos2(cell.min.x + PAD, cy),
+                            Align2::LEFT_CENTER,
+                            place.to_string_lossy(),
+                            font.clone(),
+                            color.gamma_multiply(0.85),
+                        );
+                    }
+                }
+                Column::Deleted => {
+                    if let Some(date) = row.trash.as_ref().and_then(|t| t.deleted) {
+                        clip.text(
+                            pos2(cell.min.x + PAD, cy),
+                            Align2::LEFT_CENTER,
+                            deleted_text(&date),
+                            font.clone(),
+                            color.gamma_multiply(0.85),
+                        );
+                    }
                 }
                 Column::Modified => {
                     if let Some(time) = row.modified {
@@ -826,7 +947,7 @@ impl TableState {
                         self.selection.click(&ids, row.id, mods);
                         events.push(TableEvent::Selected);
                         self.last_click = Some((row.id, now));
-                        if slow {
+                        if slow && self.rename_allowed {
                             self.pending_rename = Some(row.path.clone());
                             self.last_click = None;
                         } else if response.double_clicked() {
@@ -845,12 +966,20 @@ impl TableState {
         }
         if response.secondary_clicked()
             && let Some(p) = pointer.filter(|p| inside(*p))
-            && let Some(row) = hit(tree, p)
-            && !self.selection.contains(row.id)
         {
-            let ids: Vec<EntryId> = tree.rows_cached().iter().map(|r| r.id).collect();
-            self.selection.click(&ids, row.id, Mods::default());
-            events.push(TableEvent::Selected);
+            match hit(tree, p) {
+                Some(row) if !self.selection.contains(row.id) => {
+                    let ids: Vec<EntryId> = tree.rows_cached().iter().map(|r| r.id).collect();
+                    self.selection.click(&ids, row.id, Mods::default());
+                    events.push(TableEvent::Selected);
+                }
+                None if !self.selection.is_empty() => {
+                    self.selection.clear();
+                    events.push(TableEvent::Selected);
+                }
+                _ => {}
+            }
+            events.push(TableEvent::Context(p));
         }
     }
 

@@ -49,6 +49,8 @@
   "table.size": "Größe",
   "table.kind": "Typ",
   "table.modified": "Geändert",
+  "table.original": "Ursprünglicher Ort",
+  "table.deleted": "Gelöscht am",
   "table.date_format": "%d.%m.%Y %H:%M",
   "table.type.folder": "Ordner",
   "table.type.file": "Datei",

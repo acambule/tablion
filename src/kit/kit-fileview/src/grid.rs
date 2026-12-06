@@ -2,6 +2,7 @@
 //! to column. Same selection, keyboard and rubber band as the table, without columns and
 //! without unfolding folders (a folder is entered).
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -14,7 +15,7 @@ use kit_icons::IconManager;
 use crate::chrome;
 use crate::rename::{self, Ended, Renaming};
 use crate::selection::{Mods, Selection, TypeAhead};
-use crate::table::{MAX_ZOOM, MIN_ZOOM, TableEvent, mods_of, open_event};
+use crate::table::{DIMMED, MAX_ZOOM, MIN_ZOOM, TableEvent, mods_of, open_event};
 use crate::view::{mark, paint_icon_scaled, tone_color};
 
 const GRID_ID: &str = "kit_fileview_grid";
@@ -195,6 +196,10 @@ pub struct GridState {
     request_focus: bool,
     rename: Option<Renaming>,
     pending_rename: Option<PathBuf>,
+    /// Renaming in the list is off where entries have no names of their own to change (the trash).
+    rename_allowed: bool,
+    /// Entries that are shown faded: cut, and not yet pasted.
+    dimmed: HashSet<PathBuf>,
     last_click: Option<(EntryId, f64)>,
 }
 
@@ -218,6 +223,8 @@ impl Default for GridState {
             request_focus: false,
             rename: None,
             pending_rename: None,
+            rename_allowed: true,
+            dimmed: HashSet::new(),
             last_click: None,
         }
     }
@@ -263,12 +270,31 @@ impl GridState {
         }
     }
 
+    /// Allows renaming in the list (the default), or not.
+    pub fn set_rename_allowed(&mut self, allowed: bool) {
+        self.rename_allowed = allowed;
+        if !allowed {
+            self.pending_rename = None;
+            self.rename = None;
+        }
+    }
+
+    /// Shows these entries faded (cut, not pasted yet); an empty set shows everything as usual.
+    pub fn set_dimmed(&mut self, paths: HashSet<PathBuf>) {
+        self.dimmed = paths;
+    }
+
     pub fn begin_rename(&mut self, path: PathBuf) {
-        self.pending_rename = Some(path);
+        if self.rename_allowed {
+            self.pending_rename = Some(path);
+        }
     }
 
     /// Starts renaming the only selected entry; `false` if not exactly one is selected.
     pub fn begin_rename_selected(&mut self, tree: &FolderTree) -> bool {
+        if !self.rename_allowed {
+            return false;
+        }
         if self.selection.len() != 1 {
             return false;
         }
@@ -550,13 +576,25 @@ impl GridState {
         } else {
             plain
         };
+        let dimmed = self.dimmed.contains(&row.path);
+        let is_plain = color == plain;
+        let color = if dimmed {
+            color.gamma_multiply(DIMMED)
+        } else {
+            color
+        };
         let z = self.zoom;
         let is_dir = row.kind == Kind::Dir;
         let FileIcon { icon, tone } = file_icon(&row.label, is_dir, false);
-        let tint = if color == plain {
+        let tint = if is_plain {
             tone_color(tone, visuals.dark_mode, plain)
         } else {
             color
+        };
+        let tint = if dimmed {
+            tint.gamma_multiply(DIMMED)
+        } else {
+            tint
         };
         let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z);
         match self.mode {
@@ -670,7 +708,7 @@ impl GridState {
                     self.selection.click(&ids, h.id, mods);
                     events.push(TableEvent::Selected);
                     self.last_click = Some((h.id, now));
-                    if slow {
+                    if slow && self.rename_allowed {
                         self.pending_rename = Some(h.path);
                         self.last_click = None;
                     } else if response.double_clicked() {
@@ -688,12 +726,20 @@ impl GridState {
         }
         if response.secondary_clicked()
             && let Some(p) = pointer.filter(|p| inside(*p))
-            && let Some(h) = hit(self, p)
-            && !self.selection.contains(h.id)
         {
-            let ids: Vec<EntryId> = rows.iter().map(|r| r.id).collect();
-            self.selection.click(&ids, h.id, Mods::default());
-            events.push(TableEvent::Selected);
+            match hit(self, p) {
+                Some(h) if !self.selection.contains(h.id) => {
+                    let ids: Vec<EntryId> = rows.iter().map(|r| r.id).collect();
+                    self.selection.click(&ids, h.id, Mods::default());
+                    events.push(TableEvent::Selected);
+                }
+                None if !self.selection.is_empty() => {
+                    self.selection.clear();
+                    events.push(TableEvent::Selected);
+                }
+                _ => {}
+            }
+            events.push(TableEvent::Context(p));
         }
     }
 

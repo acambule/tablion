@@ -2,7 +2,11 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::SystemTime;
+
+use crate::trash::DeletionDate;
 
 /// Identity of an entry. It never changes while the entry stays in its folder (also over
 /// reloads), and is never reused for another entry. Hold on to this, not to a row number (R2).
@@ -47,6 +51,18 @@ pub enum Link {
     Broken,
 }
 
+/// What the trash knows about an entry in it. Only the entries of the trash location have it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashMeta {
+    /// The trash folder that holds it (with `files` and `info`).
+    pub trash: PathBuf,
+    /// The place it is stored at: `<trash>/files/<stored name>`.
+    pub stored: PathBuf,
+    /// Where it was before; `None` if the info file is missing or broken.
+    pub original: Option<PathBuf>,
+    pub deleted: Option<DeletionDate>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: EntryId,
@@ -64,6 +80,9 @@ pub struct Entry {
     /// Device and inode of the entry itself (not of what a link points to), as the folder was
     /// read. An operation carries it to prove that it acts on the entry the user saw (R5).
     pub ident: Option<(u64, u64)>,
+    /// Set for entries of the trash location (`trash:///`): their name is the original one, and
+    /// the place they are stored at is in here.
+    pub trash: Option<Arc<TrashMeta>>,
 }
 
 impl Entry {

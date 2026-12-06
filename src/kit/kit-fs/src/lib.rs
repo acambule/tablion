@@ -24,7 +24,7 @@ pub mod trash;
 mod tree;
 mod watch;
 
-pub use entry::{Entry, EntryId, Kind, Link, LoadError, extension};
+pub use entry::{Entry, EntryId, Kind, Link, LoadError, TrashMeta, extension};
 pub use exclude::{DEFAULT_EXCLUDES, Excludes};
 pub use icons::{FileIcon, IconRule, Tone, file_icon, register_icon_rule};
 pub use lists::{Lists, Slot};

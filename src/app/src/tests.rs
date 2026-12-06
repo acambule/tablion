@@ -490,6 +490,29 @@ fn a_duplicate_keeps_both_and_an_empty_selection_does_nothing() {
 }
 
 #[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it looks only into a folder of its own in the temp folder"
+)]
+fn a_link_points_to_the_entry_and_keeps_both() {
+    let dir = Temp::new("link");
+    let (mut app, ctx) = started(&dir);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.execute("file.link", &ctx);
+    until(&mut app, &ctx, "the link exists", |_| {
+        std::fs::read_dir(&dir.0)
+            .map(|d| {
+                d.flatten()
+                    .any(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+            })
+            .unwrap_or(false)
+    });
+    assert!(exists(&dir, "a.txt"));
+    assert_eq!(app.message(), None);
+}
+
+#[test]
 fn deleting_asks_first_and_only_the_answer_yes_deletes() {
     let dir = Temp::new("delete");
     let (mut app, ctx) = started(&dir);
@@ -542,6 +565,7 @@ fn a_rename_that_hits_a_taken_name_is_reported_and_changes_nothing() {
         path: dir.0.join("a.txt"),
         ident: None,
         is_dir: false,
+        name: String::new(),
     };
     app.application_mut().request_for_test(
         FileAction::Rename {
@@ -557,6 +581,7 @@ fn a_rename_that_hits_a_taken_name_is_reported_and_changes_nothing() {
         path: dir.0.join("b.txt"),
         ident: None,
         is_dir: false,
+        name: String::new(),
     };
     app.application_mut().request_for_test(
         FileAction::Rename {
@@ -571,4 +596,275 @@ fn a_rename_that_hits_a_taken_name_is_reported_and_changes_nothing() {
     }
     assert!(exists(&dir, "b.txt"));
     assert!(dir.0.join("sub").is_dir());
+}
+
+// ---- clipboard ----
+
+use kit_clipboard::{Clipboard, FileList, Mode};
+
+fn started_with_clipboard(dir: &Temp) -> (KitApp<Tablion>, egui::Context, Clipboard) {
+    let clip = Clipboard::memory();
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None).with_clipboard(clip.clone()),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    (app, ctx, clip)
+}
+
+/// Shows the folder `sub` of the fixture in a tab of its own.
+fn into_sub(app: &mut KitApp<Tablion>, ctx: &egui::Context, dir: &Temp) {
+    desk(app).open_folder(dir.0.join("sub"));
+    wait_for_rows(app, ctx, &[]);
+}
+
+#[test]
+fn copied_files_are_pasted_and_the_originals_stay() {
+    let dir = Temp::new("clip-copy");
+    let (mut app, ctx, clip) = started_with_clipboard(&dir);
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.execute("file.copy", &ctx);
+    testing::frame(&mut app, &ctx);
+    assert_eq!(
+        clip.own(),
+        Some(FileList {
+            mode: Mode::Copy,
+            paths: vec![dir.0.join("a.txt")]
+        })
+    );
+    into_sub(&mut app, &ctx, &dir);
+    assert!(app.application().enabled_for_test("file.paste"));
+    app.execute("file.paste", &ctx);
+    until(&mut app, &ctx, "the copy is there", |_| {
+        exists(&dir, "sub/a.txt")
+    });
+    assert!(exists(&dir, "a.txt"));
+    assert!(
+        clip.own().is_some(),
+        "a copy stays in the clipboard for the next paste"
+    );
+}
+
+#[test]
+fn cut_files_are_moved_by_the_paste_and_the_clipboard_is_empty_afterwards() {
+    let dir = Temp::new("clip-cut");
+    let (mut app, ctx, clip) = started_with_clipboard(&dir);
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.execute("file.cut", &ctx);
+    testing::frame(&mut app, &ctx);
+    assert_eq!(clip.own().map(|l| l.mode), Some(Mode::Cut));
+    // Nothing moves before the paste.
+    assert!(exists(&dir, "a.txt"));
+    into_sub(&mut app, &ctx, &dir);
+    app.execute("file.paste", &ctx);
+    until(&mut app, &ctx, "the file moved", |_| {
+        exists(&dir, "sub/a.txt") && !exists(&dir, "a.txt")
+    });
+    until(&mut app, &ctx, "the clipboard is empty", |_| {
+        clip.own().is_none()
+    });
+    assert!(!app.application().enabled_for_test("file.paste"));
+}
+
+#[test]
+fn files_of_another_program_are_pasted_as_that_program_says() {
+    let dir = Temp::new("clip-other");
+    let (mut app, ctx, clip) = started_with_clipboard(&dir);
+    // Dolphin, after "cut": a URI list and the mark of KDE.
+    let uri = kit_clipboard::to_uri(&dir.0.join("a.txt"));
+    clip.simulate_other_program(vec![
+        ("text/uri-list".into(), format!("{uri}\r\n").into_bytes()),
+        ("application/x-kde-cutselection".into(), b"1".to_vec()),
+    ]);
+    into_sub(&mut app, &ctx, &dir);
+    assert!(app.application().enabled_for_test("file.paste"));
+    app.execute("file.paste", &ctx);
+    until(&mut app, &ctx, "the file moved", |_| {
+        exists(&dir, "sub/a.txt") && !exists(&dir, "a.txt")
+    });
+}
+
+#[test]
+fn a_paste_without_files_says_so_and_changes_nothing() {
+    let dir = Temp::new("clip-none");
+    let (mut app, ctx, clip) = started_with_clipboard(&dir);
+    // Plain text: there is nothing to paste, and the command says so by being off.
+    clip.simulate_other_program(vec![("text/plain;charset=utf-8".into(), b"hello".to_vec())]);
+    assert!(!app.application().enabled_for_test("file.paste"));
+    // A list of addresses on the web looks like files, but holds none.
+    clip.simulate_other_program(vec![(
+        "text/uri-list".into(),
+        b"https://example.org/x\r\n".to_vec(),
+    )]);
+    assert!(app.application().enabled_for_test("file.paste"));
+    app.execute("file.paste", &ctx);
+    until(&mut app, &ctx, "the user is told", |a| {
+        a.message().is_some()
+    });
+    assert_eq!(app.message(), Some(kit_app::t("clip.nothing")));
+    assert!(exists(&dir, "a.txt") && exists(&dir, "sub"));
+}
+
+#[test]
+fn the_same_ctrl_v_seen_twice_pastes_once() {
+    let dir = Temp::new("clip-twice");
+    let (mut app, ctx, clip) = started_with_clipboard(&dir);
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.execute("file.copy", &ctx);
+    into_sub(&mut app, &ctx, &dir);
+    // The window system's paste and the keyboard of the clipboard both report the press.
+    app.execute("file.paste", &ctx);
+    clip.simulate_paste_key();
+    for _ in 0..20 {
+        testing::frame(&mut app, &ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    until(&mut app, &ctx, "the copy is there", |_| {
+        exists(&dir, "sub/a.txt")
+    });
+    let jobs = app.application_mut().jobs_mut().expect("the engine exists");
+    assert!(
+        !jobs.question_pending(),
+        "a second paste would have run into the first copy"
+    );
+}
+
+// ---- the trash as a place ----
+
+/// A folder with a trash (`Trash/files`, `Trash/info`) holding two entries, and the place they
+/// came from.
+fn trash_fixture(name: &str) -> Temp {
+    let dir = Temp::new(name);
+    let trash = dir.0.join("Trash");
+    write_trash_entry(&dir, "a.txt", "orig/a.txt");
+    write_trash_entry(&dir, "b.txt", "orig/b.txt");
+    let _ = trash;
+    dir
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+fn write_trash_entry(dir: &Temp, stored: &str, original: &str) {
+    let trash = dir.0.join("Trash");
+    std::fs::create_dir_all(trash.join("files")).expect("files");
+    std::fs::create_dir_all(trash.join("info")).expect("info");
+    std::fs::write(trash.join("files").join(stored), stored).expect("entry");
+    std::fs::write(
+        trash.join("info").join(format!("{stored}.trashinfo")),
+        format!(
+            "[Trash Info]\nPath={}\nDeletionDate=2026-12-06T10:00:00\n",
+            dir.0.join(original).display()
+        ),
+    )
+    .expect("info file");
+}
+
+fn in_trash(dir: &Temp) -> (KitApp<Tablion>, egui::Context) {
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(kit_fs::trash::location()), None, None)
+            .with_trashes(vec![dir.0.join("Trash")]),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    (app, ctx)
+}
+
+#[test]
+fn the_trash_shows_original_names_and_takes_away_what_cannot_be_done_there() {
+    let dir = trash_fixture("trash-view");
+    let (mut app, ctx) = in_trash(&dir);
+    wait_for_rows(&mut app, &ctx, &["a.txt", "b.txt"]);
+    let app_ref = app.application();
+    for off in [
+        "nav.up",
+        "file.rename",
+        "file.newFolder",
+        "file.newFile",
+        "file.paste",
+        "file.duplicate",
+        "file.link",
+        "file.cut",
+    ] {
+        assert!(
+            !app_ref.enabled_for_test(off),
+            "{off} must be off in the trash"
+        );
+    }
+    assert!(!app_ref.enabled_for_test("nav.trash"));
+    // Nothing is selected: nothing to restore, but the trash can be emptied.
+    assert!(!app_ref.enabled_for_test("file.restore"));
+    assert!(app_ref.enabled_for_test("file.emptyTrash"));
+    desk(&mut app).select_for_test(&["a.txt"]);
+    testing::frame(&mut app, &ctx);
+    assert!(app.application().enabled_for_test("file.restore"));
+    assert!(app.application().enabled_for_test("file.copy"));
+}
+
+#[test]
+fn restoring_puts_the_entry_back_where_it_came_from() {
+    let dir = trash_fixture("trash-restore");
+    let (mut app, ctx) = in_trash(&dir);
+    wait_for_rows(&mut app, &ctx, &["a.txt", "b.txt"]);
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.execute("file.restore", &ctx);
+    until(&mut app, &ctx, "the file is back", |_| {
+        exists(&dir, "orig/a.txt")
+    });
+    // The entry left the trash, with its info file; the other one stays.
+    until(&mut app, &ctx, "the list follows", |a| {
+        labels(a) == ["b.txt"]
+    });
+    assert!(!exists(&dir, "Trash/files/a.txt") && !exists(&dir, "Trash/info/a.txt.trashinfo"));
+    assert!(exists(&dir, "Trash/files/b.txt"));
+}
+
+#[test]
+fn deleting_in_the_trash_is_for_good_and_asks_first() {
+    let dir = trash_fixture("trash-purge");
+    let (mut app, ctx) = in_trash(&dir);
+    wait_for_rows(&mut app, &ctx, &["a.txt", "b.txt"]);
+    desk(&mut app).select_for_test(&["b.txt"]);
+    app.execute("file.trash", &ctx);
+    testing::frame(&mut app, &ctx);
+    let jobs = app.application_mut().jobs_mut().expect("the engine exists");
+    assert!(jobs.confirm_pending());
+    assert!(exists(&dir, "Trash/files/b.txt"));
+    jobs.answer_confirm_for_test(false);
+    for _ in 0..5 {
+        testing::frame(&mut app, &ctx);
+    }
+    assert!(exists(&dir, "Trash/files/b.txt"));
+    app.execute("file.delete", &ctx);
+    testing::frame(&mut app, &ctx);
+    let jobs = app.application_mut().jobs_mut().expect("the engine exists");
+    jobs.answer_confirm_for_test(true);
+    until(&mut app, &ctx, "purged", |_| {
+        !exists(&dir, "Trash/files/b.txt")
+    });
+    assert!(!exists(&dir, "Trash/info/b.txt.trashinfo"));
+    assert!(exists(&dir, "Trash/files/a.txt"));
+}
+
+#[test]
+fn emptying_the_trash_asks_and_leaves_it_empty() {
+    let dir = trash_fixture("trash-empty");
+    let (mut app, ctx) = in_trash(&dir);
+    wait_for_rows(&mut app, &ctx, &["a.txt", "b.txt"]);
+    app.execute("file.emptyTrash", &ctx);
+    testing::frame(&mut app, &ctx);
+    let jobs = app.application_mut().jobs_mut().expect("the engine exists");
+    assert!(jobs.confirm_pending());
+    jobs.answer_confirm_for_test(true);
+    until(&mut app, &ctx, "the trash is empty", |a| {
+        labels(a).is_empty()
+    });
+    assert!(!exists(&dir, "Trash/files/a.txt") && !exists(&dir, "Trash/files/b.txt"));
+    assert!(!app.application().enabled_for_test("file.emptyTrash"));
 }

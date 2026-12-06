@@ -16,7 +16,7 @@ mod table;
 mod text;
 mod view;
 
-pub use format::{date_text, kind_text, size_text};
+pub use format::{date_text, deleted_text, kind_text, size_text};
 pub use grid::{GridMode, GridState};
 pub use history::History;
 pub use module::ExplorerModule;

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kit_tasks::{Job, Stop};
 
-use crate::entry::{Entry, EntryId, Kind, Link, LoadError};
+use crate::entry::{Entry, EntryId, Kind, Link, LoadError, TrashMeta};
 use crate::service::End;
 
 /// How many entries go to the window in one piece. The first piece appears long before a huge
@@ -21,6 +21,8 @@ pub(crate) enum DirMsg {
     /// The last message: how the reading ended (R9: a hole is `Incomplete`, never "complete").
     End(End),
     Mounts(crate::mounts::Mounts),
+    /// The trash folders a listing of the trash location was made from.
+    Trashes(Vec<std::path::PathBuf>),
 }
 
 /// Reads `dir` and reports through `job`. Returns `Err` only when it was cancelled.
@@ -66,6 +68,66 @@ pub(crate) fn read_folder(
     Ok(())
 }
 
+/// Reads the trash location: the entries of every trash folder, as one listing. `trashes` names
+/// the folders (tests); without it they are searched on the mounts.
+pub(crate) fn read_trash(
+    job: &Job<DirMsg>,
+    trashes: Option<Vec<std::path::PathBuf>>,
+    mounts: &crate::mounts::Mounts,
+    ids: &AtomicU64,
+    batch: usize,
+) -> Result<(), Stop> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from);
+    let trashes =
+        trashes.unwrap_or_else(|| crate::trash::existing_trashes(mounts, home.as_deref()));
+    job.send(DirMsg::Trashes(trashes.clone()));
+    job.check()?;
+    let listing = crate::trash::list(&trashes, home.as_deref());
+    let mut pending = Vec::with_capacity(batch.min(BATCH));
+    for item in listing.items {
+        job.check()?;
+        let stored = item.files_path();
+        let label = item.original_name().to_string_lossy().into_owned();
+        pending.push(Entry {
+            id: EntryId(ids.fetch_add(1, Ordering::Relaxed)),
+            name: item.stored_name.clone(),
+            label,
+            kind: item.kind,
+            link: Link::None,
+            size: item.size,
+            modified: None,
+            // Nothing in the trash is hidden: it is a list of what the user threw away.
+            hidden: false,
+            ident: item.ident,
+            trash: Some(std::sync::Arc::new(TrashMeta {
+                trash: item.trash,
+                stored,
+                original: item.original,
+                deleted: item.deleted,
+            })),
+        });
+        if pending.len() >= batch {
+            job.send(DirMsg::Batch(std::mem::take(&mut pending)));
+        }
+    }
+    if !pending.is_empty() {
+        job.send(DirMsg::Batch(pending));
+    }
+    job.send(DirMsg::End(if listing.complete {
+        End::Complete
+    } else {
+        let why = listing
+            .errors
+            .first()
+            .map(|(path, text)| format!("{}: {text}", path.display()))
+            .unwrap_or_default();
+        End::Incomplete(LoadError::Failed(why))
+    }));
+    Ok(())
+}
+
 /// `None` for an entry that vanished while the folder was read.
 fn entry_of(de: &DirEntry, ids: &AtomicU64) -> Option<Entry> {
     let name = de.file_name();
@@ -95,6 +157,7 @@ fn entry_of(de: &DirEntry, ids: &AtomicU64) -> Option<Entry> {
             modified: None,
             hidden,
             ident: None,
+            trash: None,
         });
     };
     let (kind, link, size_of) = if meta.is_symlink() {
@@ -116,6 +179,7 @@ fn entry_of(de: &DirEntry, ids: &AtomicU64) -> Option<Entry> {
         modified: meta.modified().ok(),
         hidden,
         ident: Some((meta.dev(), meta.ino())),
+        trash: None,
     })
 }
 

@@ -14,6 +14,18 @@ use std::time::SystemTime;
 
 use crate::{Kind, Mounts};
 
+/// The place that stands for the trash in a view: not a folder, but everything in every trash
+/// folder, listed together. It is a name for [`crate::Fs::load`] and [`crate::FolderTree`], not
+/// a path on disk.
+pub fn location() -> PathBuf {
+    PathBuf::from("trash:///")
+}
+
+/// Whether `path` is [`location`].
+pub fn is_location(path: &Path) -> bool {
+    path.as_os_str() == "trash:///"
+}
+
 /// The user id, for the names of trash folders on other drives.
 pub fn uid() -> u32 {
     std::fs::metadata("/proc/self").map_or(0, |m| m.uid())
@@ -281,6 +293,8 @@ pub struct TrashItem {
     pub stored_name: OsString,
     pub kind: Kind,
     pub size: Option<u64>,
+    /// Device and inode of the stored entry itself, as the listing saw it (R5).
+    pub ident: Option<(u64, u64)>,
     /// The original place as an absolute path; `None` if the info file is missing or broken.
     pub original: Option<PathBuf>,
     pub deleted: Option<DeletionDate>,
@@ -351,6 +365,7 @@ pub fn list(trashes: &[PathBuf], home: Option<&Path>) -> TrashListing {
                         Some(m) if m.is_file() => Kind::File,
                         _ => Kind::Other,
                     };
+                    let ident = meta.as_ref().map(|m| (m.dev(), m.ino()));
                     let size = meta.filter(|m| m.is_file()).map(|m| m.len());
                     let info = std::fs::read(info_path(trash, &name))
                         .ok()
@@ -364,6 +379,7 @@ pub fn list(trashes: &[PathBuf], home: Option<&Path>) -> TrashListing {
                         stored_name: name,
                         kind,
                         size,
+                        ident,
                         original,
                         deleted: info.and_then(|i| i.deleted),
                     });
