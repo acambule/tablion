@@ -2,7 +2,9 @@
 
 mod application;
 mod desk;
+mod fileops;
 mod identity;
+mod jobs;
 mod pane;
 #[cfg(test)]
 mod tests;
@@ -12,7 +14,8 @@ fn main() -> kit_app::eframe::Result {
     let (loaded, store) = saved_state();
     kit_app::run(
         identity::IDENTITY,
-        application::Tablion::new(argument, loaded, store),
+        application::Tablion::new(argument, loaded, store)
+            .with_journal(kit_settings::state_dir().map(|d| d.join("journal"))),
     )
 }
 

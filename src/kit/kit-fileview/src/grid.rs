@@ -12,6 +12,7 @@ use kit_fs::{EntryId, FileIcon, FolderTree, Fs, Kind, Link, Row, file_icon};
 use kit_icons::IconManager;
 
 use crate::chrome;
+use crate::rename::{self, Ended, Renaming};
 use crate::selection::{Mods, Selection, TypeAhead};
 use crate::table::{MAX_ZOOM, MIN_ZOOM, TableEvent, mods_of, open_event};
 use crate::view::{mark, paint_icon_scaled, tone_color};
@@ -192,6 +193,9 @@ pub struct GridState {
     zoom: f32,
     pub focused: bool,
     request_focus: bool,
+    rename: Option<Renaming>,
+    pending_rename: Option<PathBuf>,
+    last_click: Option<(EntryId, f64)>,
 }
 
 impl Default for GridState {
@@ -212,6 +216,9 @@ impl Default for GridState {
             zoom: 1.0,
             focused: false,
             request_focus: false,
+            rename: None,
+            pending_rename: None,
+            last_click: None,
         }
     }
 }
@@ -254,6 +261,30 @@ impl GridState {
             GridMode::Icons => self.last_offset.y,
             GridMode::Compact => self.last_offset.x,
         }
+    }
+
+    pub fn begin_rename(&mut self, path: PathBuf) {
+        self.pending_rename = Some(path);
+    }
+
+    /// Starts renaming the only selected entry; `false` if not exactly one is selected.
+    pub fn begin_rename_selected(&mut self, tree: &FolderTree) -> bool {
+        if self.selection.len() != 1 {
+            return false;
+        }
+        let path = tree
+            .rows_cached()
+            .iter()
+            .find(|r| self.selection.contains(r.id))
+            .map(|r| r.path.clone());
+        let found = path.is_some();
+        self.pending_rename = path;
+        found
+    }
+
+    /// A name is being typed.
+    pub fn is_renaming(&self) -> bool {
+        self.rename.is_some() || self.pending_rename.is_some()
     }
 
     pub fn selected_paths(&self, tree: &FolderTree) -> Vec<PathBuf> {
@@ -377,8 +408,25 @@ impl GridState {
             scroll = scroll.scroll_offset(wanted);
         }
 
+        if let Some(wanted) = self.pending_rename.take() {
+            match rows.iter().find(|r| r.path == wanted) {
+                Some(row) => {
+                    self.selection.click(&[row.id], row.id, Mods::default());
+                    self.scroll_to = Some(row.id);
+                    self.rename = Some(Renaming::new(
+                        row.path.clone(),
+                        &row.label,
+                        row.kind == Kind::Dir,
+                    ));
+                }
+                None if tree.busy() => self.pending_rename = Some(wanted),
+                None => {}
+            }
+        }
         let (mode, zoom) = (self.mode, self.zoom);
         let count = rows.len();
+        let mut renaming = self.rename.take();
+        let mut ended = None;
         let output = scroll.show_viewport(ui, |ui, viewport| {
             let mut avail = ui.available_size_before_wrap();
             // The scroll bar takes room across the direction of scrolling.
@@ -393,9 +441,44 @@ impl GridState {
             for i in layout.visible(viewport) {
                 let Some(row) = rows.get(i) else { continue };
                 let rect = layout.rect(i).translate(origin);
-                self.paint_tile(ui, icons, row, rect);
+                let editing = renaming.as_ref().is_some_and(|r| r.path == row.path);
+                self.paint_tile(ui, icons, row, rect, editing);
+                if let (true, Some(state)) = (editing, renaming.as_mut()) {
+                    let z = zoom;
+                    let field = match mode {
+                        GridMode::Icons => Rect::from_min_max(
+                            pos2(rect.min.x + 2.0, rect.min.y + (6.0 + 50.0) * z),
+                            pos2(rect.max.x - 2.0, rect.min.y + (6.0 + 50.0) * z + 22.0 * z),
+                        ),
+                        GridMode::Compact => Rect::from_min_max(
+                            pos2(rect.min.x + 26.0 * z, rect.min.y + 2.0),
+                            pos2(rect.max.x - 4.0, rect.max.y - 2.0),
+                        ),
+                    };
+                    let font = FontId::proportional(
+                        ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z,
+                    );
+                    let own = state.path.clone();
+                    let taken = |name: &str| {
+                        rows.iter().any(|r| {
+                            r.path != own && rename::same_folder(&r.path, &own) && r.label == name
+                        })
+                    };
+                    ended = rename::edit(ui, field, font, state, &taken);
+                }
             }
         });
+        if let Some(end) = ended {
+            if let (Ended::Commit(new_name), Some(state)) = (end, renaming.as_ref()) {
+                events.push(TableEvent::Rename {
+                    path: state.path.clone(),
+                    new_name,
+                });
+            }
+            renaming = None;
+            self.request_focus = true;
+        }
+        self.rename = renaming;
         let view = output.inner_rect;
         self.last_offset = output.state.offset;
         self.last_view = view;
@@ -432,7 +515,7 @@ impl GridState {
         p - self.last_view.min + self.last_offset
     }
 
-    fn paint_tile(&self, ui: &Ui, icons: &mut IconManager, row: &Row, rect: Rect) {
+    fn paint_tile(&self, ui: &Ui, icons: &mut IconManager, row: &Row, rect: Rect, editing: bool) {
         let visuals = ui.visuals();
         let selected = self.selection.contains(row.id);
         let painter = ui.painter_at(rect);
@@ -488,6 +571,9 @@ impl GridState {
                     size,
                 );
                 let width = (rect.width() - 8.0).max(1.0);
+                if editing {
+                    return;
+                }
                 let mut job = LayoutJob::simple(mark(row), font, color, width);
                 job.wrap.max_rows = 2;
                 job.wrap.break_anywhere = true;
@@ -500,6 +586,9 @@ impl GridState {
             GridMode::Compact => {
                 let cy = rect.center().y;
                 paint_icon_scaled(ui, icons, icon, pos2(rect.min.x + 14.0 * z, cy), tint, z);
+                if editing {
+                    return;
+                }
                 painter.text(
                     pos2(rect.min.x + 28.0 * z, cy),
                     Align2::LEFT_CENTER,
@@ -568,10 +657,24 @@ impl GridState {
         {
             match hit(self, p) {
                 Some(h) => {
+                    let now = ui.input(|i| i.time);
+                    let slow = self.selection.len() == 1
+                        && self.selection.contains(h.id)
+                        && !mods.ctrl
+                        && !mods.shift
+                        && !response.double_clicked()
+                        && self.last_click.is_some_and(|(id, at)| {
+                            id == h.id && crate::table::SLOW_CLICK.contains(&(now - at))
+                        });
                     let ids: Vec<EntryId> = rows.iter().map(|r| r.id).collect();
                     self.selection.click(&ids, h.id, mods);
                     events.push(TableEvent::Selected);
-                    if response.double_clicked() {
+                    self.last_click = Some((h.id, now));
+                    if slow {
+                        self.pending_rename = Some(h.path);
+                        self.last_click = None;
+                    } else if response.double_clicked() {
+                        self.last_click = None;
                         events.push(open_event(h.is_dir, h.path));
                     }
                 }

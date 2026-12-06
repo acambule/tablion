@@ -423,3 +423,152 @@ fn a_file_that_is_not_a_session_is_reported_in_the_dialog_not_imported() {
     settle(&mut app, &ctx);
     assert_eq!(counts(&mut app), before);
 }
+
+// ---- file operations ----
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it looks only into a folder of its own in the temp folder"
+)]
+fn exists(dir: &Temp, name: &str) -> bool {
+    dir.0.join(name).symlink_metadata().is_ok()
+}
+
+/// Draws frames until the condition holds.
+fn until(
+    app: &mut KitApp<Tablion>,
+    ctx: &egui::Context,
+    what: &str,
+    done: impl Fn(&mut KitApp<Tablion>) -> bool,
+) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        testing::frame(app, ctx);
+        if done(app) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("not reached: {what}");
+}
+
+#[test]
+fn a_new_folder_is_made_and_its_name_is_asked_for_in_the_list() {
+    let dir = Temp::new("newfolder");
+    let (mut app, ctx) = started(&dir);
+    app.execute("file.newFolder", &ctx);
+    let name = kit_app::t("file.new_folder.name").to_owned();
+    until(&mut app, &ctx, "the folder exists", |_| exists(&dir, &name));
+    until(&mut app, &ctx, "the field is open", |a| {
+        desk(a).is_renaming()
+    });
+    assert_eq!(app.message(), None);
+    // A second one does not take the name of the first.
+    app.execute("file.newFolder", &ctx);
+    let second = format!("{name} (2)");
+    until(&mut app, &ctx, "the second folder exists", |_| {
+        exists(&dir, &second)
+    });
+}
+
+#[test]
+fn a_duplicate_keeps_both_and_an_empty_selection_does_nothing() {
+    let dir = Temp::new("duplicate");
+    let (mut app, ctx) = started(&dir);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    app.execute("file.duplicate", &ctx);
+    for _ in 0..10 {
+        testing::frame(&mut app, &ctx);
+    }
+    assert!(!exists(&dir, "a (2).txt"));
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.execute("file.duplicate", &ctx);
+    until(&mut app, &ctx, "the copy exists", |_| {
+        exists(&dir, "a (2).txt")
+    });
+    assert!(exists(&dir, "a.txt"));
+}
+
+#[test]
+fn deleting_asks_first_and_only_the_answer_yes_deletes() {
+    let dir = Temp::new("delete");
+    let (mut app, ctx) = started(&dir);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+
+    // Nothing selected: nothing to ask, nothing done (rule R5).
+    app.execute("file.delete", &ctx);
+    testing::frame(&mut app, &ctx);
+    assert!(
+        app.application_mut()
+            .jobs_mut()
+            .is_none_or(|j| !j.confirm_pending())
+    );
+
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.execute("file.delete", &ctx);
+    testing::frame(&mut app, &ctx);
+    let jobs = app.application_mut().jobs_mut().expect("the engine exists");
+    assert!(jobs.confirm_pending());
+    assert!(exists(&dir, "a.txt"), "nothing happens before the answer");
+    jobs.answer_confirm_for_test(false);
+    for _ in 0..5 {
+        testing::frame(&mut app, &ctx);
+    }
+    assert!(exists(&dir, "a.txt"));
+
+    // In a temporary folder the trash command deletes for good, so it asks the same way.
+    app.execute("file.trash", &ctx);
+    testing::frame(&mut app, &ctx);
+    let jobs = app.application_mut().jobs_mut().expect("the engine exists");
+    assert!(jobs.confirm_pending());
+    jobs.answer_confirm_for_test(true);
+    until(&mut app, &ctx, "the file is gone", |_| {
+        !exists(&dir, "a.txt")
+    });
+    assert!(exists(&dir, "sub"));
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it looks only into a folder of its own in the temp folder"
+)]
+fn a_rename_that_hits_a_taken_name_is_reported_and_changes_nothing() {
+    use crate::fileops::{FileAction, Target};
+    let dir = Temp::new("rename");
+    let (mut app, ctx) = started(&dir);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    let target = Target {
+        path: dir.0.join("a.txt"),
+        ident: None,
+        is_dir: false,
+    };
+    app.application_mut().request_for_test(
+        FileAction::Rename {
+            target: target.clone(),
+            new_name: "b.txt".into(),
+        },
+        &ctx,
+    );
+    until(&mut app, &ctx, "renamed", |_| exists(&dir, "b.txt"));
+    assert!(!exists(&dir, "a.txt"));
+    // The name "sub" is taken: the engine refuses and nothing is overwritten.
+    let target = Target {
+        path: dir.0.join("b.txt"),
+        ident: None,
+        is_dir: false,
+    };
+    app.application_mut().request_for_test(
+        FileAction::Rename {
+            target,
+            new_name: "sub".into(),
+        },
+        &ctx,
+    );
+    for _ in 0..30 {
+        testing::frame(&mut app, &ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(exists(&dir, "b.txt"));
+    assert!(dir.0.join("sub").is_dir());
+}

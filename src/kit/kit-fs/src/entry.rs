@@ -61,6 +61,9 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
     /// The name begins with a dot.
     pub hidden: bool,
+    /// Device and inode of the entry itself (not of what a link points to), as the folder was
+    /// read. An operation carries it to prove that it acts on the entry the user saw (R5).
+    pub ident: Option<(u64, u64)>,
 }
 
 impl Entry {

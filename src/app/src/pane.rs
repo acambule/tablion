@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How long a new entry is waited for until the list shows it.
+const RENAME_WAIT: Duration = Duration::from_secs(5);
+
 use kit_app::egui::{self, Align, Layout, Ui};
 use kit_app::t;
 use kit_fileview::{Column, GridMode, GridState, History, Selection, TableEvent, TableState};
@@ -12,6 +15,8 @@ use kit_icons::{BUTTON, IconManager, icon_button};
 use kit_pathbar::{PathBar, PathBarEvent};
 use kit_tasks::Wake;
 use tablion_core::TabState;
+
+use crate::fileops::{FileAction, Target, is_temporary};
 
 /// Answers of the readers taken in per frame.
 const EVENTS_PER_FRAME: usize = 256;
@@ -25,6 +30,8 @@ pub enum PaneEvent {
     Command(&'static str),
     /// The pane is pinned and was asked to go elsewhere: the application opens a new tab there.
     NewTab(PathBuf),
+    /// The user asks to change files.
+    File(FileAction),
 }
 
 /// How often a folder that cannot be watched is read again.
@@ -88,6 +95,9 @@ pub struct Pane {
     bar: PathBar,
     /// When a folder that is not watched was last read again.
     unwatched_since: Instant,
+    /// A new entry that gets a field for its name as soon as the list shows it, and since when
+    /// it is waited for.
+    rename_wanted: Option<(PathBuf, Instant)>,
 }
 
 impl Pane {
@@ -102,6 +112,7 @@ impl Pane {
             grid: GridState::default(),
             view: ViewMode::default(),
             unwatched_since: Instant::now(),
+            rename_wanted: None,
             icons: IconManager::new(),
             history: History::new(start),
             show_hidden: false,
@@ -199,7 +210,6 @@ impl Pane {
         std::mem::take(&mut self.events)
     }
 
-    #[cfg(test)]
     pub fn folder(&self) -> &Path {
         self.history.current()
     }
@@ -440,6 +450,9 @@ impl Pane {
             "nav.back" => Some(self.can_back()),
             "nav.forward" => Some(self.can_forward()),
             "nav.up" => Some(self.can_up()),
+            "file.rename" => Some(self.selection().len() == 1),
+            "file.trash" | "file.delete" | "file.duplicate" => Some(!self.selection().is_empty()),
+            "file.newFolder" | "file.newFile" => Some(true),
             // Columns belong to the details only.
             _ if Self::column_of(command).is_some() => Some(self.view == ViewMode::Details),
             _ => None,
@@ -477,6 +490,9 @@ impl Pane {
             });
             return true;
         }
+        if command.starts_with("file.") {
+            return self.file_command(command);
+        }
         match command {
             "nav.back" => self.back(),
             "nav.forward" => self.forward(),
@@ -503,6 +519,113 @@ impl Pane {
         true
     }
 
+    /// Selects the entries with these names, and only them.
+    #[cfg(test)]
+    pub fn select_for_test(&mut self, names: &[&str]) {
+        let ids: Vec<_> = self
+            .tree
+            .rows_cached()
+            .iter()
+            .filter(|r| names.contains(&r.label.as_str()))
+            .map(|r| r.id)
+            .collect();
+        match self.view {
+            ViewMode::Details => self.table.selection.select_all(&ids),
+            ViewMode::Icons | ViewMode::Compact => self.grid.selection.select_all(&ids),
+        }
+    }
+
+    /// The selected entries with the identity the listing showed (R5).
+    pub fn targets(&self) -> Vec<Target> {
+        let selection = self.selection();
+        self.tree
+            .rows_cached()
+            .iter()
+            .filter(|r| selection.contains(r.id))
+            .map(target_of)
+            .collect()
+    }
+
+    /// A name for a new entry in this folder: `base`, or `base (2)` and so on.
+    fn free_name(&self, base: &str) -> String {
+        let taken = |name: &str| {
+            self.tree
+                .rows_cached()
+                .iter()
+                .any(|r| r.depth == 0 && r.label == name)
+        };
+        if !taken(base) {
+            return base.to_owned();
+        }
+        (2..)
+            .map(|n| format!("{base} ({n})"))
+            .find(|name| !taken(name))
+            .unwrap_or_else(|| base.to_owned())
+    }
+
+    /// A name is being typed into a field of the list.
+    pub fn is_renaming(&self) -> bool {
+        match self.view {
+            ViewMode::Details => self.table.is_renaming(),
+            ViewMode::Icons | ViewMode::Compact => self.grid.is_renaming(),
+        }
+    }
+
+    /// Puts a field for the name on the entry, as soon as it is in the list.
+    pub fn begin_rename(&mut self, path: PathBuf) {
+        self.rename_wanted = Some((path, Instant::now()));
+        self.start_wanted_rename();
+    }
+
+    /// Opens the field once the entry is among the rows; gives up after a while (the folder
+    /// may have changed again, or cannot be watched).
+    fn start_wanted_rename(&mut self) {
+        let Some((path, since)) = self.rename_wanted.take() else {
+            return;
+        };
+        if self.tree.rows_cached().iter().any(|r| r.path == path) {
+            match self.view {
+                ViewMode::Details => self.table.begin_rename(path),
+                ViewMode::Icons | ViewMode::Compact => self.grid.begin_rename(path),
+            }
+        } else if since.elapsed() < RENAME_WAIT {
+            self.rename_wanted = Some((path, since));
+        }
+    }
+
+    fn file_command(&mut self, command: &str) -> bool {
+        let folder = self.history.current().to_owned();
+        let targets = self.targets();
+        let action = match command {
+            "file.rename" => {
+                match self.view {
+                    ViewMode::Details => self.table.begin_rename_selected(&self.tree),
+                    ViewMode::Icons | ViewMode::Compact => {
+                        self.grid.begin_rename_selected(&self.tree)
+                    }
+                };
+                return true;
+            }
+            // Nothing selected, nothing done (R5).
+            "file.trash" | "file.delete" | "file.duplicate" if targets.is_empty() => return true,
+            "file.trash" if is_temporary(&folder) => FileAction::Delete(targets),
+            "file.trash" => FileAction::Trash(targets),
+            "file.delete" => FileAction::Delete(targets),
+            "file.duplicate" => FileAction::Duplicate { folder, targets },
+            "file.newFolder" => FileAction::NewFolder {
+                name: self.free_name(t("file.new_folder.name")),
+                folder,
+            },
+            "file.newFile" => FileAction::NewFile {
+                name: self.free_name(t("file.new_file.name")),
+                folder,
+            },
+            _ => return false,
+        };
+        self.events.push(PaneEvent::File(action));
+        true
+    }
+
     #[cfg(test)]
     pub fn rows(&self) -> &[kit_fs::Row] {
         self.tree.rows_cached()
@@ -519,6 +642,7 @@ impl Pane {
             self.bar.refresh();
         }
         self.tree.handle(&mut self.fs, events);
+        self.start_wanted_rename();
         self.bar.tick();
         // A folder that cannot be watched is read again now and then.
         if !self.tree.all_watched(&self.fs)
@@ -686,10 +810,29 @@ impl Pane {
                 TableEvent::Sorted(sort) => self.sort = sort,
                 TableEvent::Retry => self.refresh(),
                 TableEvent::Selected => {}
+                TableEvent::Rename { path, new_name } => {
+                    let target = self
+                        .tree
+                        .rows_cached()
+                        .iter()
+                        .find(|r| r.path == path)
+                        .map(target_of);
+                    if let Some(target) = target {
+                        out.push(PaneEvent::File(FileAction::Rename { target, new_name }));
+                    }
+                }
             }
         }
         out.append(&mut self.events);
         out
+    }
+}
+
+fn target_of(row: &kit_fs::Row) -> Target {
+    Target {
+        path: row.path.clone(),
+        ident: row.ident,
+        is_dir: row.kind == kit_fs::Kind::Dir,
     }
 }
 

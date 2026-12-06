@@ -49,6 +49,8 @@ pub struct Row {
     pub size: Option<u64>,
     pub modified: Option<SystemTime>,
     pub hidden: bool,
+    /// Device and inode of the entry itself; see `Entry::ident`.
+    pub ident: Option<(u64, u64)>,
 }
 
 struct Folder {
@@ -281,6 +283,7 @@ impl FolderTree {
                     size: e.size,
                     modified: e.modified,
                     hidden: e.hidden,
+                    ident: e.ident,
                 });
                 continue;
             }
@@ -305,6 +308,7 @@ impl FolderTree {
                 size: e.size,
                 modified: e.modified,
                 hidden: e.hidden,
+                ident: e.ident,
             });
             if expanded {
                 self.push_children(fs, &path, depth + 1, out);

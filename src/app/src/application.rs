@@ -15,6 +15,7 @@ use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
 use tablion_core::{Loaded, Store};
 
 use crate::desk::{Desk, Effect};
+use crate::jobs::{Jobs, Notice};
 
 const COMMANDS: &[CommandDef] = &[
     CommandDef::new("nav.back", "view"),
@@ -38,6 +39,13 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("view.columnKind", "view").toggle(),
     CommandDef::new("view.columnModified", "view").toggle(),
     CommandDef::new("view.reset", "view"),
+    CommandDef::new("file.rename", "files"),
+    CommandDef::new("file.trash", "files"),
+    CommandDef::new("file.delete", "files"),
+    CommandDef::new("file.duplicate", "files"),
+    CommandDef::new("file.newFolder", "files"),
+    CommandDef::new("file.newFile", "files"),
+    CommandDef::new("job.cancel", "files"),
     CommandDef::new("tab.new", "tabs"),
     CommandDef::new("tab.reopen", "tabs"),
     CommandDef::new("tab.pin", "tabs").toggle(),
@@ -77,6 +85,12 @@ const PANE_COMMANDS: &[&str] = &[
     "view.columnKind",
     "view.columnModified",
     "view.reset",
+    "file.rename",
+    "file.trash",
+    "file.delete",
+    "file.duplicate",
+    "file.newFolder",
+    "file.newFile",
 ];
 
 const KEYS: &str = r#"[
@@ -84,6 +98,12 @@ const KEYS: &str = r#"[
   { "key": "alt+right", "command": "nav.forward" },
   { "key": "alt+up",    "command": "nav.up" },
   { "key": "backspace", "command": "nav.back", "when": "filesFocus" },
+  { "key": "f2",        "command": "file.rename",    "when": "filesFocus" },
+  { "key": "delete",    "command": "file.trash",     "when": "filesFocus" },
+  { "key": "shift+delete", "command": "file.delete", "when": "filesFocus" },
+  { "key": "ctrl+d",    "command": "file.duplicate", "when": "filesFocus" },
+  { "key": "ctrl+shift+n", "command": "file.newFolder" },
+  { "key": "ctrl+n",    "command": "file.newFile",   "when": "filesFocus" },
   { "key": "f5",        "command": "view.refresh" },
   { "key": "ctrl+h",    "command": "view.hidden" },
   { "key": "ctrl+1",    "command": "view.details" },
@@ -118,6 +138,8 @@ pub enum Report {
         path: PathBuf,
         result: Result<tablion_import::Imported, String>,
     },
+    /// What the journal found: jobs that a crash left half done.
+    Recovered(kit_fileops::engine::Recovered),
 }
 
 pub struct Tablion {
@@ -133,6 +155,10 @@ pub struct Tablion {
     store: Option<Store>,
     /// The folder to start in when there is nothing else.
     home: PathBuf,
+    /// Where the journal of the operations is kept; none in tests.
+    journal: Option<PathBuf>,
+    /// The operation engine and its dialogs, made with the window.
+    jobs: Option<Jobs>,
 }
 
 impl Default for Tablion {
@@ -160,6 +186,8 @@ impl Default for Tablion {
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/")),
+            journal: None,
+            jobs: None,
         }
     }
 }
@@ -191,8 +219,37 @@ impl Tablion {
         }
     }
 
+    /// Keeps a journal of the file operations in this folder; at start it is searched for jobs
+    /// that a crash interrupted.
+    pub fn with_journal(mut self, dir: Option<PathBuf>) -> Self {
+        self.journal = dir;
+        self
+    }
+
+    /// The engine, made when the window is known.
+    fn jobs(&mut self, ctx: &egui::Context) -> &mut Jobs {
+        self.jobs.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            let jobs = Jobs::new(
+                self.journal.clone(),
+                Arc::new(move || ctx.request_repaint()),
+            );
+            if let Some(dir) = &self.journal {
+                // Reading the journal and cleaning up after a crash touch the disk: not on
+                // this thread. The result comes back as a task message.
+                let journal = kit_fileops::engine::Journal::new(dir.clone());
+                self.tasks.spawn(Spec::lane("journal"), move |job| {
+                    job.send(Report::Recovered(journal.recover()));
+                    Ok(())
+                });
+            }
+            jobs
+        })
+    }
+
     /// The desk, made when the window is known.
     fn desk(&mut self, ctx: &egui::Context) -> &mut Desk {
+        let _ = self.window.set(ctx.clone());
         self.desk.get_or_insert_with(|| {
             let ctx = ctx.clone();
             let mut desk = Desk::new(
@@ -221,6 +278,16 @@ impl Tablion {
     #[cfg(test)]
     pub fn enabled_for_test(&self, command: &str) -> bool {
         Application::enabled(self, command).unwrap_or(true)
+    }
+
+    #[cfg(test)]
+    pub fn request_for_test(&mut self, action: crate::fileops::FileAction, ctx: &egui::Context) {
+        self.jobs(ctx).request(action);
+    }
+
+    #[cfg(test)]
+    pub fn jobs_mut(&mut self) -> Option<&mut Jobs> {
+        self.jobs.as_mut()
     }
 
     #[cfg(test)]
@@ -258,7 +325,7 @@ impl Tablion {
     }
 
     /// Carries out what the desk asked for.
-    fn handle(&self, effects: Vec<Effect>, cx: &mut Context<'_>) {
+    fn handle(&mut self, effects: Vec<Effect>, cx: &mut Context<'_>) {
         for effect in effects {
             match effect {
                 Effect::Open(path) => self.open(path),
@@ -266,6 +333,11 @@ impl Tablion {
                 Effect::Write { store, json } => self.write(store, json),
                 Effect::Message(text) => cx.message(text),
                 Effect::ReadLegacy(path) => self.read_legacy(path),
+                Effect::File(action) => {
+                    if let Some(ctx) = self.window.get().cloned() {
+                        self.jobs(&ctx).request(action);
+                    }
+                }
             }
         }
     }
@@ -319,6 +391,23 @@ impl Application for Tablion {
                 MenuItem::Command("view.reset"),
             ]);
         }
+        if let Some(file) = menus.iter_mut().find(|m| m.id == "file") {
+            file.items.splice(
+                0..0,
+                [
+                    MenuItem::Command("file.newFolder"),
+                    MenuItem::Command("file.newFile"),
+                    MenuItem::Separator,
+                    MenuItem::Command("file.rename"),
+                    MenuItem::Command("file.duplicate"),
+                    MenuItem::Command("file.trash"),
+                    MenuItem::Command("file.delete"),
+                    MenuItem::Separator,
+                    MenuItem::Command("job.cancel"),
+                    MenuItem::Separator,
+                ],
+            );
+        }
         let tabs = Menu {
             id: "tabs",
             items: vec![
@@ -362,7 +451,11 @@ impl Application for Tablion {
     }
 
     fn key_context(&self) -> &'static [&'static str] {
-        if self.desk.as_ref().is_some_and(Desk::files_focus) {
+        if self
+            .desk
+            .as_ref()
+            .is_some_and(|d| d.files_focus() && !d.is_renaming())
+        {
             &["filesFocus"]
         } else {
             &[]
@@ -370,6 +463,9 @@ impl Application for Tablion {
     }
 
     fn enabled(&self, command: &str) -> Option<bool> {
+        if command == "job.cancel" {
+            return Some(self.jobs.as_ref().is_some_and(Jobs::has_active));
+        }
         let desk = self.desk.as_ref()?;
         if PANE_COMMANDS.contains(&command) {
             return Some(desk.pane_enabled(command).unwrap_or(true));
@@ -382,6 +478,12 @@ impl Application for Tablion {
     }
 
     fn run(&mut self, command: &str, cx: &mut Context<'_>) -> bool {
+        if command == "job.cancel" {
+            if let Some(jobs) = self.jobs.as_mut() {
+                jobs.cancel_all();
+            }
+            return true;
+        }
         let Some(desk) = self.desk.as_mut() else {
             return false;
         };
@@ -392,6 +494,16 @@ impl Application for Tablion {
     }
 
     fn status_items(&self, items: &mut StatusItems) {
+        if let Some(text) = self.jobs.as_ref().and_then(Jobs::status) {
+            items.set(
+                StatusItem::new("jobs.running", StatusSide::Left)
+                    .order(-60)
+                    .text(text)
+                    .tooltip(t("command.job.cancel"))
+                    .command("job.cancel")
+                    .important(true),
+            );
+        }
         let Some(s) = self.desk.as_ref().and_then(Desk::summary) else {
             return;
         };
@@ -482,6 +594,17 @@ impl Application for Tablion {
             cx.message(text);
         }
         self.handle(effects, cx);
+        let notices = self.jobs(ctx).poll();
+        for notice in notices {
+            match notice {
+                Notice::Message(text) => cx.message(text),
+                Notice::Created(path) => {
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.begin_rename_in(&path);
+                    }
+                }
+            }
+        }
         for event in self.tasks.poll(EVENTS_PER_FRAME) {
             match event {
                 Event::Finished { outcome, .. } => Self::report_outcome(&outcome, cx),
@@ -491,6 +614,14 @@ impl Application for Tablion {
                 } => {
                     if let Some(desk) = self.desk.as_mut() {
                         desk.legacy_loaded(&path, result);
+                    }
+                }
+                Event::Message {
+                    message: Report::Recovered(recovered),
+                    ..
+                } => {
+                    if let Some(jobs) = self.jobs.as_mut() {
+                        jobs.recovered(recovered);
                     }
                 }
                 Event::Progress { .. } => {}
@@ -505,6 +636,9 @@ impl Application for Tablion {
             .map(|d| d.overlay(ctx))
             .unwrap_or_default();
         self.handle(effects, cx);
+        if let Some(jobs) = self.jobs.as_mut() {
+            jobs.overlay(ctx);
+        }
     }
 
     fn exit(&mut self) {

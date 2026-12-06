@@ -58,5 +58,7 @@
   "table.error.timed_out": "The drive did not answer in time.",
   "table.error.rejected": "The drive is busy with other requests.",
   "table.error.failed": "{text}",
-  "table.error.internal": "Internal error."
+  "table.error.internal": "Internal error.",
+  "rename.invalid": "This is not a possible name",
+  "rename.exists": "This name is already taken"
 }

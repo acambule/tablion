@@ -19,6 +19,7 @@ use kit_workspaces_view::{Event, GroupAction, TabAction, ViewColors, ViewHost, W
 use tablion_core::{Groups, Loaded, Notice, SaveClock, Store, TabState, folder_title};
 use tablion_import::{Imported, Mode};
 
+use crate::fileops::FileAction;
 use crate::pane::{Pane, PaneEvent, Summary};
 
 /// How many closed tabs can be brought back.
@@ -46,6 +47,8 @@ pub enum Effect {
     ReadLegacy(PathBuf),
     /// Tell the user.
     Message(String),
+    /// A change of files the user asked for; the engine does it.
+    File(FileAction),
     /// Write the saved state in the background.
     Write { store: Store, json: String },
 }
@@ -420,7 +423,33 @@ impl Desk {
             PaneEvent::Open(path) => effects.push(Effect::Open(path)),
             PaneEvent::Command(command) => effects.push(Effect::Command(command.to_owned())),
             PaneEvent::NewTab(path) => self.open_next_to(tab, path),
+            PaneEvent::File(action) => effects.push(Effect::File(action)),
         }
+    }
+
+    /// A new entry exists: the list that shows its folder puts a field for its name on it.
+    pub fn begin_rename_in(&mut self, path: &std::path::Path) {
+        let Some(folder) = path.parent() else { return };
+        let target = self
+            .visible()
+            .into_iter()
+            .find(|id| self.live.get(id).is_some_and(|p| p.folder() == folder));
+        if let Some(pane) = target.and_then(|id| self.live.get_mut(&id)) {
+            pane.begin_rename(path.to_owned());
+            pane.focus();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn select_for_test(&mut self, names: &[&str]) {
+        if let Some((_, pane)) = self.focused_mut() {
+            pane.select_for_test(names);
+        }
+    }
+
+    /// A name is being typed in the focused list.
+    pub fn is_renaming(&self) -> bool {
+        self.focused().is_some_and(|(_, p)| p.is_renaming())
     }
 
     /// Opens a tab behind another, in a folder, with the look of the other.

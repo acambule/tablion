@@ -1,6 +1,7 @@
 //! Reading one folder on a worker thread. Nothing here runs on the window thread.
 
 use std::fs::{DirEntry, Metadata};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -93,6 +94,7 @@ fn entry_of(de: &DirEntry, ids: &AtomicU64) -> Option<Entry> {
             size: None,
             modified: None,
             hidden,
+            ident: None,
         });
     };
     let (kind, link, size_of) = if meta.is_symlink() {
@@ -113,6 +115,7 @@ fn entry_of(de: &DirEntry, ids: &AtomicU64) -> Option<Entry> {
         size,
         modified: meta.modified().ok(),
         hidden,
+        ident: Some((meta.dev(), meta.ino())),
     })
 }
 

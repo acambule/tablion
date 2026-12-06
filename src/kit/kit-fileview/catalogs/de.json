@@ -65,5 +65,7 @@
   "table.error.timed_out": "Das Laufwerk hat nicht rechtzeitig geantwortet.",
   "table.error.rejected": "Das Laufwerk ist mit anderen Anfragen beschäftigt.",
   "table.error.failed": "{text}",
-  "table.error.internal": "Interner Fehler."
+  "table.error.internal": "Interner Fehler.",
+  "rename.invalid": "Das ist kein möglicher Name",
+  "rename.exists": "Dieser Name ist schon vergeben"
 }

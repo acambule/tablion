@@ -14,6 +14,7 @@ use kit_icons::IconManager;
 
 use crate::chrome;
 use crate::format::{date_text, kind_text, size_text};
+use crate::rename::{self, Ended, Renaming};
 use crate::selection::{Mods, Selection, TypeAhead};
 use crate::view::{CHEVRON, ICON, INDENT, PAD, mark, paint_icon_scaled, tone_color};
 
@@ -79,6 +80,8 @@ pub enum TableEvent {
     Sorted(Sort),
     /// The user asks to read the folder again (the button of the banner).
     Retry,
+    /// A name was typed into the field of an entry and accepted: the application renames.
+    Rename { path: PathBuf, new_name: String },
 }
 
 /// A press that may become a click, a drag of entries or a rubber band.
@@ -113,6 +116,12 @@ pub struct TableState {
     /// The table has the keyboard.
     pub focused: bool,
     request_focus: bool,
+    /// The entry whose name is being edited.
+    rename: Option<Renaming>,
+    /// An entry to rename as soon as it is among the rows (a new folder).
+    pending_rename: Option<PathBuf>,
+    /// The last click on an entry and when (seconds): a second, slow click renames.
+    last_click: Option<(EntryId, f64)>,
 }
 
 impl Default for TableState {
@@ -141,9 +150,16 @@ impl Default for TableState {
             zoom: 1.0,
             focused: false,
             request_focus: false,
+            rename: None,
+            pending_rename: None,
+            last_click: None,
         }
     }
 }
+
+/// How long after the first click a second one on the same entry starts renaming: not a
+/// double click any more, and not so late that it is a new visit.
+pub(crate) const SLOW_CLICK: std::ops::Range<f64> = 0.6..3.0;
 
 /// The smallest and the largest zoom: 50 % to 300 %.
 pub const MIN_ZOOM: f32 = 0.5;
@@ -194,6 +210,32 @@ impl TableState {
     /// Gives the table the keyboard with the next frame.
     pub fn focus(&mut self) {
         self.request_focus = true;
+    }
+
+    /// Starts renaming the entry with this path in a field, as soon as it is among the rows
+    /// (a folder that was just made is not read yet). Nothing happens if it never shows up.
+    pub fn begin_rename(&mut self, path: PathBuf) {
+        self.pending_rename = Some(path);
+    }
+
+    /// Starts renaming the only selected entry; `false` if not exactly one is selected.
+    pub fn begin_rename_selected(&mut self, tree: &FolderTree) -> bool {
+        if self.selection.len() != 1 {
+            return false;
+        }
+        let path = tree
+            .rows_cached()
+            .iter()
+            .find(|r| self.selection.contains(r.id))
+            .map(|r| r.path.clone());
+        let found = path.is_some();
+        self.pending_rename = path;
+        found
+    }
+
+    /// A name is being typed.
+    pub fn is_renaming(&self) -> bool {
+        self.rename.is_some() || self.pending_rename.is_some()
     }
 
     /// The paths of the selected entries, in the order they are shown.
@@ -324,6 +366,22 @@ impl TableState {
                 scroll = scroll.vertical_scroll_offset(offset.max(0.0));
             }
         }
+        if let Some(wanted) = self.pending_rename.take() {
+            match tree.rows_cached().iter().find(|r| r.path == wanted) {
+                Some(row) => {
+                    let id = row.id;
+                    self.selection.click(&[id], id, Mods::default());
+                    self.scroll_to = Some(id);
+                    self.rename = Some(Renaming::new(
+                        row.path.clone(),
+                        &row.label,
+                        row.kind == Kind::Dir,
+                    ));
+                }
+                None if tree.busy() => self.pending_rename = Some(wanted),
+                None => {}
+            }
+        }
         if let Some(target) = self.scroll_to.take()
             && let Some(i) = tree.rows_cached().iter().position(|r| r.id == target)
         {
@@ -338,6 +396,8 @@ impl TableState {
 
         let total: f32 = widths.iter().map(|(_, w)| *w).sum();
         let rows = tree.rows_cached();
+        let mut renaming = self.rename.take();
+        let mut ended = None;
         let output = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for i in range {
@@ -346,9 +406,46 @@ impl TableState {
                     vec2(total.max(ui.available_width()), row_height),
                     Sense::hover(),
                 );
-                self.paint_row(ui, icons, row, rect, &widths, row_height);
+                let editing = renaming.as_ref().is_some_and(|r| r.path == row.path);
+                self.paint_row(ui, icons, row, rect, (&widths, row_height), editing);
+                if let (true, Some(state)) = (editing, renaming.as_mut()) {
+                    let z = self.zoom;
+                    let left = rect.min.x
+                        + PAD
+                        + row.depth as f32 * INDENT * z
+                        + (CHEVRON + ICON + 3.0) * z;
+                    let name_width = widths.first().map_or(0.0, |(_, w)| *w);
+                    let field = Rect::from_min_max(
+                        pos2(left, rect.min.y + 1.0),
+                        pos2(
+                            (rect.min.x + name_width - 4.0).max(left + 60.0),
+                            rect.max.y - 1.0,
+                        ),
+                    );
+                    let font = FontId::proportional(
+                        ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z,
+                    );
+                    let own = state.path.clone();
+                    let taken = |name: &str| {
+                        rows.iter().any(|r| {
+                            r.path != own && rename::same_folder(&r.path, &own) && r.label == name
+                        })
+                    };
+                    ended = rename::edit(ui, field, font, state, &taken);
+                }
             }
         });
+        if let Some(end) = ended {
+            if let (Ended::Commit(new_name), Some(state)) = (end, renaming.as_ref()) {
+                events.push(TableEvent::Rename {
+                    path: state.path.clone(),
+                    new_name,
+                });
+            }
+            renaming = None;
+            self.request_focus = true;
+        }
+        self.rename = renaming;
         let offset = output.state.offset.y;
         let view = output.inner_rect;
         self.last_offset = offset;
@@ -525,8 +622,8 @@ impl TableState {
         icons: &mut IconManager,
         row: &Row,
         rect: Rect,
-        widths: &[(Column, f32)],
-        row_height: f32,
+        (widths, row_height): (&[(Column, f32)], f32),
+        editing: bool,
     ) {
         let visuals = ui.visuals();
         let selected = self.selection.contains(row.id);
@@ -601,13 +698,15 @@ impl TableState {
                         tint,
                         z,
                     );
-                    clip.text(
-                        pos2(nx + (CHEVRON + ICON + 6.0) * z, cy),
-                        Align2::LEFT_CENTER,
-                        mark(row),
-                        font.clone(),
-                        color,
-                    );
+                    if !editing {
+                        clip.text(
+                            pos2(nx + (CHEVRON + ICON + 6.0) * z, cy),
+                            Align2::LEFT_CENTER,
+                            mark(row),
+                            font.clone(),
+                            color,
+                        );
+                    }
                 }
                 Column::Size => {
                     if let Some(size) = row.size {
@@ -708,10 +807,30 @@ impl TableState {
                     if row.is_dir && g.in_chevron(p, row.depth) {
                         tree.toggle(&row.path);
                     } else {
+                        let now = ui.input(|i| i.time);
+                        let only_this =
+                            self.selection.len() == 1 && self.selection.contains(row.id);
+                        let slow = only_this
+                            && !mods.ctrl
+                            && !mods.shift
+                            && !response.double_clicked()
+                            && self.last_click.is_some_and(|(id, at)| {
+                                id == row.id && SLOW_CLICK.contains(&(now - at))
+                            })
+                            && tree
+                                .rows_cached()
+                                .iter()
+                                .find(|r| r.id == row.id)
+                                .is_some_and(|r| self.on_entry(ui, r, p, g, widths));
                         let ids: Vec<EntryId> = tree.rows_cached().iter().map(|r| r.id).collect();
                         self.selection.click(&ids, row.id, mods);
                         events.push(TableEvent::Selected);
-                        if response.double_clicked() {
+                        self.last_click = Some((row.id, now));
+                        if slow {
+                            self.pending_rename = Some(row.path.clone());
+                            self.last_click = None;
+                        } else if response.double_clicked() {
+                            self.last_click = None;
                             events.push(open_event(row.is_dir, row.path));
                         }
                     }

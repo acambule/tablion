@@ -10,6 +10,7 @@ mod format;
 mod grid;
 mod history;
 mod module;
+mod rename;
 mod selection;
 mod table;
 mod text;
