@@ -2,6 +2,7 @@
 //! lives on the window thread; reading folders is done by `kit-fs` in the background.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kit_app::egui::{self, Align, Layout, Ui};
 use kit_app::t;
@@ -22,6 +23,9 @@ pub enum PaneEvent {
     /// A button of the pane: the application queues this command.
     Command(&'static str),
 }
+
+/// How often a folder that cannot be watched is read again.
+const UNWATCHED_REFRESH: Duration = Duration::from_secs(5);
 
 /// What one step of the zoom commands changes.
 const ZOOM_STEP: f32 = 1.1;
@@ -75,6 +79,8 @@ pub struct Pane {
     show_hidden: bool,
     sort: Sort,
     bar: PathBar,
+    /// When a folder that is not watched was last read again.
+    unwatched_since: Instant,
 }
 
 impl Pane {
@@ -86,6 +92,7 @@ impl Pane {
             table: TableState::default(),
             grid: GridState::default(),
             view: ViewMode::default(),
+            unwatched_since: Instant::now(),
             icons: IconManager::new(),
             history: History::new(start),
             show_hidden: false,
@@ -133,6 +140,7 @@ impl Pane {
     }
 
     pub fn go(&mut self, to: PathBuf) {
+        self.bar.refresh();
         self.history.go(to);
         self.show_folder(None);
     }
@@ -391,10 +399,24 @@ impl Pane {
 
     /// Takes in what the background readers found. Call it once per frame.
     pub fn tick(&mut self) {
-        for event in self.fs.poll(EVENTS_PER_FRAME) {
-            self.tree.apply(event);
+        let events = self.fs.poll(EVENTS_PER_FRAME);
+        if events
+            .iter()
+            .any(|e| matches!(e, kit_fs::FsEvent::Changed { .. }))
+        {
+            // The menus of the path bar show folders that may have changed.
+            self.bar.refresh();
         }
+        self.tree.handle(&mut self.fs, events);
         self.bar.tick();
+        // A folder that cannot be watched is read again now and then.
+        if !self.tree.all_watched(&self.fs)
+            && !self.tree.busy()
+            && self.unwatched_since.elapsed() >= UNWATCHED_REFRESH
+        {
+            self.unwatched_since = Instant::now();
+            self.tree.refresh(&mut self.fs);
+        }
     }
 
     /// The line above the list: the way back, the path, and the choice of the view.

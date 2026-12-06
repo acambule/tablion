@@ -5,7 +5,7 @@
 //! * A new request for a folder cancels the one still running for it.
 //! * Every mount point has a lane of its own, and every request has a deadline (R10).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -16,6 +16,7 @@ use kit_tasks::{Event, Job, Outcome, Spec, TaskHandle, TaskId, Tasks, Wake};
 use crate::entry::{Entry, LoadError};
 use crate::mounts::Mounts;
 use crate::read::{BATCH, DirMsg, read_folder};
+use crate::watch::Watch;
 
 /// Number of a request. A later request has a greater number.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -49,6 +50,8 @@ pub enum FsEvent {
         generation: Generation,
         end: End,
     },
+    /// A watched folder changed and has been quiet for a moment: read it again.
+    Changed { path: PathBuf },
 }
 
 struct Request {
@@ -68,13 +71,15 @@ pub struct Fs {
     requests: HashMap<TaskId, Request>,
     /// The running request of each folder.
     current: HashMap<PathBuf, TaskHandle>,
+    watch: Option<Watch>,
+    wake: Wake,
 }
 
 impl Fs {
     /// `wake` wakes the window when an answer is waiting (in egui: `ctx.request_repaint()`).
     pub fn new(wake: Wake) -> Self {
         let mut fs = Self {
-            tasks: Tasks::new(wake),
+            tasks: Tasks::new(Arc::clone(&wake)),
             ids: Arc::new(AtomicU64::new(1)),
             next: 1,
             deadline: Duration::from_secs(30),
@@ -82,6 +87,8 @@ impl Fs {
             mounts: Mounts::default(),
             requests: HashMap::new(),
             current: HashMap::new(),
+            watch: None,
+            wake,
         };
         fs.refresh_mounts();
         fs
@@ -150,6 +157,23 @@ impl Fs {
         self.current.get(path).is_some_and(|h| !h.is_finished())
     }
 
+    /// Watches exactly these folders (inotify) and drops the watches of the others. A change is
+    /// reported as [`FsEvent::Changed`]. Call it again when the set of folders changes.
+    pub fn watch_only(&mut self, paths: &HashSet<PathBuf>) {
+        if self.watch.is_none() && !paths.is_empty() {
+            self.watch = Watch::new(Arc::clone(&self.wake));
+        }
+        if let Some(watch) = self.watch.as_mut() {
+            watch.set(paths);
+        }
+    }
+
+    /// Whether changes of the folder are reported. If not (no room for another watch, no
+    /// support on that drive), whoever shows it has to read it again from time to time.
+    pub fn is_watched(&self, path: &Path) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.is_watched(path))
+    }
+
     /// Takes the answers that are waiting (at most `max` task events) and checks the deadlines.
     /// Call it once per frame.
     pub fn poll(&mut self, max: usize) -> Vec<FsEvent> {
@@ -160,6 +184,15 @@ impl Fs {
                 Event::Progress { .. } => {}
                 Event::Finished { id, outcome } => self.finished(id, outcome, &mut out),
             }
+        }
+        if let Some(watch) = &self.watch {
+            out.extend(
+                watch
+                    .changed()
+                    .into_iter()
+                    .filter(|p| watch.is_watched(p))
+                    .map(|path| FsEvent::Changed { path }),
+            );
         }
         out
     }
@@ -208,6 +241,9 @@ impl Fs {
 
     /// Cancels everything and waits at most `wait` for the workers; returns how many are stuck.
     pub fn shutdown(&mut self, wait: Duration) -> usize {
+        if let Some(mut watch) = self.watch.take() {
+            watch.stop();
+        }
         self.tasks.shutdown(wait)
     }
 }

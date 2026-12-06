@@ -136,3 +136,27 @@ fn the_folder_of_the_command_line_is_shown_and_navigation_works() {
     assert_eq!(app.application().pane_folder(), dir.0.parent());
     assert_eq!(app.message(), None);
 }
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+fn a_file_that_appears_or_goes_in_the_shown_folder_is_seen_without_a_refresh() {
+    let dir = Temp::new("watch");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone())),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    // The watch is set once the folder is there; give the frames a moment, then change it.
+    for _ in 0..5 {
+        testing::frame(&mut app, &ctx);
+    }
+    std::fs::write(dir.0.join("new.txt"), "n").expect("file");
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt", "new.txt"]);
+    std::fs::remove_file(dir.0.join("a.txt")).expect("remove");
+    wait_for_rows(&mut app, &ctx, &["sub", "new.txt"]);
+}

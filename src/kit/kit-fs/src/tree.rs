@@ -1,7 +1,7 @@
 //! The tree of folders and files for a sidebar: folders are read in the background, expanded
 //! folders and the selection are kept. Nothing here touches the disk; [`Fs`] does.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -74,6 +74,8 @@ pub struct FolderTree {
     cache: Option<Vec<Row>>,
     /// Counts the changes of the rows.
     revision: u64,
+    /// The revision the watches were last matched to.
+    watched_revision: u64,
 }
 
 impl FolderTree {
@@ -90,6 +92,7 @@ impl FolderTree {
             show_hidden: true,
             cache: None,
             revision: 0,
+            watched_revision: u64::MAX,
         }
     }
 
@@ -365,6 +368,49 @@ impl FolderTree {
         }
     }
 
+    /// The folders that are loaded: the ones worth watching.
+    pub fn folders(&self) -> impl Iterator<Item = &Path> {
+        self.folders.keys().map(PathBuf::as_path)
+    }
+
+    /// Takes in what [`Fs::poll`] brought, reads the folders again that changed, and keeps the
+    /// watches on exactly the folders that are loaded. This is what a view calls once per frame.
+    pub fn handle(&mut self, fs: &mut Fs, events: Vec<FsEvent>) {
+        for event in events {
+            match event {
+                FsEvent::Changed { path } => self.reload(fs, &path),
+                other => {
+                    self.apply(other);
+                }
+            }
+        }
+        if self.watched_revision != self.revision {
+            self.watched_revision = self.revision;
+            let folders: HashSet<PathBuf> = self.folders().map(Path::to_owned).collect();
+            fs.watch_only(&folders);
+        }
+    }
+
+    /// Whether every loaded folder is watched. If not, the view has to read it again from time
+    /// to time (a drive without inotify, or no room left for watches).
+    pub fn all_watched(&self, fs: &Fs) -> bool {
+        self.folders().all(|p| fs.is_watched(p))
+    }
+
+    /// Reads one loaded folder again (it changed). What is shown stays until the new content is
+    /// complete. Does nothing for a folder that is not loaded.
+    pub fn reload(&mut self, fs: &mut Fs, dir: &Path) {
+        let Some(folder) = self.folders.get_mut(dir) else {
+            return;
+        };
+        folder.generation = fs.load(dir);
+        folder.incoming = Some(Vec::new());
+        if folder.entries.is_empty() {
+            folder.status = Status::Loading;
+        }
+        self.invalidate();
+    }
+
     /// Takes in what [`Fs::poll`] brought. Answers to old requests are dropped (R3). `true` if
     /// the tree changed.
     pub fn apply(&mut self, event: FsEvent) -> bool {
@@ -397,6 +443,8 @@ impl FolderTree {
                 generation,
                 end,
             } => self.finish(&path, generation, end),
+            // Only a service that watches reads again; whoever applies answers has no say.
+            FsEvent::Changed { .. } => false,
         }
     }
 

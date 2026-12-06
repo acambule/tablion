@@ -167,6 +167,8 @@ impl Lists {
                 }
                 true
             }
+            // Only a service that watches reads again; whoever applies answers has no say.
+            FsEvent::Changed { .. } => false,
         }
     }
 }

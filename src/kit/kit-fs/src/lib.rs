@@ -19,6 +19,7 @@ mod read;
 mod service;
 mod sort;
 mod tree;
+mod watch;
 
 pub use entry::{Entry, EntryId, Kind, Link, LoadError, extension};
 pub use exclude::{DEFAULT_EXCLUDES, Excludes};

@@ -218,6 +218,7 @@ fn read_all(fs: &mut Fs, dir: &Path) -> (usize, (Vec<Entry>, End)) {
                     assert_eq!(g, generation);
                     end = Some(e);
                 }
+                FsEvent::Changed { .. } => {}
             }
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -592,4 +593,115 @@ fn lists_keep_a_limited_number_of_folders() {
     // The newest are still there.
     assert!(lists.get(&t.0.join("d79")).is_some());
     assert!(lists.get(&t.0.join("d0")).is_none());
+}
+
+/// Polls until a change of `dir` is reported, or `None` after `wait`.
+fn wait_for_change(fs: &mut Fs, dir: &Path, wait: Duration) -> Option<Duration> {
+    let start = Instant::now();
+    while start.elapsed() < wait {
+        let hit = fs
+            .poll(100)
+            .into_iter()
+            .any(|e| matches!(e, FsEvent::Changed { path } if path == dir));
+        if hit {
+            return Some(start.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+#[test]
+fn events_of_the_kernel_are_read_from_a_buffer_and_a_cut_one_is_dropped() {
+    let event = |wd: i32, mask: u32, name: &[u8]| {
+        let mut b = Vec::new();
+        b.extend(wd.to_ne_bytes());
+        b.extend(mask.to_ne_bytes());
+        b.extend(0u32.to_ne_bytes());
+        b.extend((name.len() as u32).to_ne_bytes());
+        b.extend(name);
+        b
+    };
+    let mut buf = event(3, 0x100, b"a\0\0\0");
+    buf.extend(event(4, 0x200, b""));
+    let all = crate::watch::parse(&buf);
+    assert_eq!(all.len(), 2);
+    assert_eq!((all[0].wd, all[0].mask), (3, 0x100));
+    assert_eq!((all[1].wd, all[1].mask), (4, 0x200));
+    // Cut in the middle of the second one, and in the middle of a header.
+    assert_eq!(crate::watch::parse(&buf[..buf.len() - 1]).len(), 1);
+    assert_eq!(crate::watch::parse(&buf[..10]).len(), 0);
+    assert!(crate::watch::parse(&[]).is_empty());
+}
+
+#[test]
+fn a_watched_folder_reports_a_burst_of_changes_once() {
+    let t = Temp::new();
+    let mut fs = fs();
+    fs.watch_only(&std::iter::once(t.0.clone()).collect());
+    assert!(fs.is_watched(&t.0));
+    for i in 0..20 {
+        t.file(&format!("f{i}"));
+    }
+    let first = wait_for_change(&mut fs, &t.0, Duration::from_secs(5));
+    assert!(first.is_some(), "no change reported");
+    // Nothing more comes for that burst.
+    assert!(wait_for_change(&mut fs, &t.0, Duration::from_millis(600)).is_none());
+    // A later change is reported again.
+    std::fs::remove_file(t.0.join("f0")).unwrap();
+    assert!(wait_for_change(&mut fs, &t.0, Duration::from_secs(5)).is_some());
+}
+
+#[test]
+fn folders_that_are_dropped_or_missing_are_not_watched() {
+    let t = Temp::new();
+    let mut fs = fs();
+    let missing = t.0.join("missing");
+    fs.watch_only(&[t.0.clone(), missing.clone()].into_iter().collect());
+    assert!(fs.is_watched(&t.0));
+    assert!(!fs.is_watched(&missing));
+    fs.watch_only(&std::collections::HashSet::new());
+    assert!(!fs.is_watched(&t.0));
+    t.file("x");
+    assert!(wait_for_change(&mut fs, &t.0, Duration::from_millis(600)).is_none());
+}
+
+#[test]
+fn a_tree_reads_a_changed_folder_again_and_keeps_what_it_shows_meanwhile() {
+    let t = Temp::new();
+    t.file("a.txt");
+    let (mut tree, mut fs) = (
+        FolderTree::new(t.0.clone(), Excludes::default(), false),
+        fs(),
+    );
+    tree.set_show_hidden(false);
+    tree.rows_ref(&mut fs);
+    settle(&mut tree, &mut fs);
+    assert_eq!(tree.rows_cached().len(), 1);
+    let folders: std::collections::HashSet<PathBuf> = tree.folders().map(Path::to_owned).collect();
+    fs.watch_only(&folders);
+    t.file("b.txt");
+    let start = Instant::now();
+    loop {
+        for e in fs.poll(1000) {
+            match e {
+                FsEvent::Changed { path } => tree.reload(&mut fs, &path),
+                other => {
+                    tree.apply(other);
+                }
+            }
+        }
+        if tree.rows_cached().len() == 2 && !tree.busy() {
+            break;
+        }
+        tree.rows_ref(&mut fs);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "never saw the new file"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // A folder that is not loaded is left alone.
+    tree.reload(&mut fs, &t.0.join("elsewhere"));
+    assert!(!tree.busy());
 }

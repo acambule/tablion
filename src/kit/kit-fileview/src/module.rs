@@ -508,8 +508,11 @@ impl Module for ExplorerModule {
         let Some(tree) = self.tree.as_mut() else {
             return;
         };
-        for event in events {
-            tree.apply(event);
+        tree.handle(fs, events);
+        // Folders that are watched tell when they change. Only for the others the sidebar looks
+        // again every second.
+        if tree.all_watched(fs) {
+            return;
         }
         let now = ctx.input(|i| i.time);
         // Not while the last reading is still under way: on a slow drive it would never end.
