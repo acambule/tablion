@@ -1,0 +1,7 @@
+// Texte der Anwendung (Deutsch).
+{
+  "task.failed": "Hintergrundaufgabe fehlgeschlagen: {reason}",
+  "task.panicked": "Hintergrundaufgabe abgestürzt: {reason}",
+  "task.timed_out": "Eine Hintergrundaufgabe hat nicht rechtzeitig geantwortet und wurde aufgegeben.",
+  "task.rejected": "Eine Hintergrundaufgabe wurde nicht gestartet: {reason}"
+}

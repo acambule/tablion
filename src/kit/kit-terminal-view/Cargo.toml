@@ -1,0 +1,9 @@
+[package]
+name = "kit-terminal-view"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kit-app = { path = "../kit-app" }
+kit-terminal = { path = "../kit-terminal" }

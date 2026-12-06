@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main, tablion-rust]
+  pull_request:
+
+# The Rust workspace lies in src/.
+defaults:
+  run:
+    working-directory: src
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages (linker from .cargo/config.toml, libraries of the window system)
+        run: sudo apt-get update && sudo apt-get install -y clang mold libxkbcommon-dev libwayland-dev
+        working-directory: .
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          cache-directories: src/dist
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src/Cargo.toml
+          command: check licenses bans sources
+
+  advisories:
+    # Known vulnerabilities in dependencies are reported, but do not stop a build.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src/Cargo.toml
+          command: check advisories

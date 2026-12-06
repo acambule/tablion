@@ -1,0 +1,9 @@
+[package]
+name = "kit-terminal"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+portable-pty = "0.9.0"
+vt100 = "0.16.2"

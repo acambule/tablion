@@ -1,0 +1,27 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The name of the program. `cargo xtask init` changes it.
+[[bin]]
+name = "tablion"
+path = "src/main.rs"
+
+# Modules of the kit are optional: only what is listed in `default` (or asked for with
+# `--features`) is compiled into the application.
+[features]
+default = []
+explorer = ["dep:kit-explorer-view"]
+terminal = ["dep:kit-terminal-view"]
+
+[lints]
+workspace = true
+
+[dependencies]
+kit-app = { path = "../kit/kit-app" }
+kit-tasks = { path = "../kit/kit-tasks" }
+tracing = "0.1"
+kit-explorer-view = { path = "../kit/kit-explorer-view", optional = true }
+kit-terminal-view = { path = "../kit/kit-terminal-view", optional = true }

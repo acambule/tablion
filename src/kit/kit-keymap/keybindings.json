@@ -1,0 +1,36 @@
+// Default key bindings of the application.
+//
+// Each entry connects a shortcut ("key") with a command ("command"). Your own bindings go into
+// ~/.config/<app>/keybindings.json and apply in addition to this file:
+//   { "key": "ctrl+d", "command": "app.new" }       // binds anew or replaces
+//   { "key": "ctrl+n", "command": "-app.new" }      // "-" removes a binding
+//
+// With "when" a binding only applies in one place: "sidebarFocus" (the sidebar has the focus),
+// "documentFocus" (the main work area) or "panelFocus" (the bottom panel); "!", "&&", "||" and
+// parentheses combine them. Of several matching bindings the last one wins. Example:
+//   { "key": "ctrl+n", "command": "sidebar.newItem", "when": "sidebarFocus" }
+//
+// Notation: "ctrl", "shift", "alt" joined with "+" and one key, e.g. "ctrl+shift+k", "alt+up",
+// "f1", "ctrl+/", "ctrl+plus". Two strokes in a row are separated by a space: "ctrl+k ctrl+s".
+// The list of all commands is shown in the shortcut overview (Ctrl+K Ctrl+S).
+[
+  { "key": "ctrl+n",            "command": "app.new" },
+  { "key": "ctrl+o",            "command": "app.open" },
+  { "key": "ctrl+s",            "command": "app.save" },
+  { "key": "ctrl+shift+s",      "command": "app.saveAs" },
+  { "key": "ctrl+alt+s",        "command": "app.saveAll" },
+  { "key": "ctrl+w",            "command": "app.closeTab" },
+  { "key": "ctrl+alt+w",        "command": "app.closeAllTabs" },
+  { "key": "ctrl+tab",          "command": "app.nextTab" },
+  { "key": "ctrl+shift+tab",    "command": "app.previousTab" },
+  { "key": "ctrl+z",            "command": "app.undo", "when": "!textInputFocus" },
+  { "key": "ctrl+y",            "command": "app.redo", "when": "!textInputFocus" },
+  { "key": "ctrl+shift+z",      "command": "app.redo", "when": "!textInputFocus" },
+  { "key": "ctrl+,",            "command": "app.settings" },
+  { "key": "ctrl+q",            "command": "app.quit" },
+  { "key": "ctrl+k ctrl+s",     "command": "app.showShortcuts" },
+  { "key": "ctrl+b",            "command": "app.toggleSidebar" },
+  { "key": "ctrl+j",            "command": "app.toggleBottomPanel" },
+  { "key": "ctrl+alt+b",        "command": "app.toggleActivityBar" },
+  { "key": "f11",               "command": "app.toggleFullscreen" },
+]

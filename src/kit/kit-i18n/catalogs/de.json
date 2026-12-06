@@ -1,0 +1,17 @@
+// Gemeinsame Texte (Deutsch).
+// Die Schlüssel sind flach; `{name}` kennzeichnet einen Platzhalter, den `tf` ersetzt.
+{
+  "language.auto": "Automatisch",
+  "language.en": "Englisch",
+  "language.de": "Deutsch",
+  "common.ok": "OK",
+  "common.cancel": "Abbrechen",
+  "common.close": "Schließen",
+  "common.save": "Speichern",
+  "common.delete": "Löschen",
+  "common.search": "Suchen",
+  "common.yes": "Ja",
+  "common.no": "Nein",
+  "common.untitled": "Unbenannt",
+  "common.unsaved_changes": "{name} hat ungespeicherte Änderungen."
+}

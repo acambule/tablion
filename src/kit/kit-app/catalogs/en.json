@@ -1,0 +1,32 @@
+// Texts of the application frame (English).
+{
+  "panel.welcome": "Welcome",
+  "welcome.version": "Version {version}",
+  "about.thirdParty": "Contains open source components:",
+  "about.icons": "Icons: mostly Codicons © Microsoft Corporation, CC BY 4.0",
+  "about.fonts": "Fonts: SIL Open Font License 1.1, Ubuntu Font Licence 1.0",
+  "status.cannot_open": "No part of the application can open {path}",
+  "unsaved.title": "Unsaved Changes",
+  "unsaved.before_close": "Save the changes before closing?",
+  "unsaved.before_quit": "Save the changes before quitting?",
+  "unsaved.entry": "• {name}",
+  "unsaved.save": "Save",
+  "unsaved.discard": "Discard",
+  "unsaved.cancel": "Cancel",
+  "tab.unsaved": "{title} •",
+  "status.ready": "Ready",
+  "status.bottom": "Panel",
+  "status.bottom_tip": "Show or hide the bottom area",
+  "status.language_tip": "Switch the language",
+  "status.language_changed": "Language: {name}",
+  "status.theme_changed": "Color theme: {name}",
+  "status.keys_pending": "{keys} was pressed, waiting for the second key",
+  "status.not_a_sequence": "{first} {second} is not a shortcut",
+  "status.setting_invalid": "Invalid value for {key}",
+  "common.enabled": "Enabled",
+
+  "settings.category.Window": "Window",
+  "settings.category.Appearance": "Appearance",
+  "settings.category.Keyboard shortcuts": "Keyboard shortcuts",
+  "settings.category.Other": "Other"
+}

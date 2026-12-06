@@ -1,0 +1,37 @@
+// Default Light: the built-in light theme (VS Code color theme format, UI colors only).
+{
+  "name": "Default Light",
+  "type": "light",
+  "colors": {
+    "foreground": "#333333",
+    "focusBorder": "#005fb8",
+    "panel.background": "#fafafa",
+    "panel.border": "#d0d0d0",
+    "input.background": "#ffffff",
+    "button.secondaryBackground": "#e6e6e6",
+    "titleBar.activeBackground": "#dddddd",
+    "titleBar.activeForeground": "#333333",
+    "titleBar.inactiveForeground": "#8a8a8a",
+    "activityBar.background": "#e8e8e8",
+    "activityBar.foreground": "#2b2b2b",
+    "activityBar.inactiveForeground": "#7a7a7a",
+    "activityBar.activeBorder": "#005fb8",
+    "sideBar.background": "#f3f3f3",
+    "sideBar.foreground": "#333333",
+    "editorGroupHeader.tabsBackground": "#ececec",
+    "tab.activeBackground": "#fafafa",
+    "tab.inactiveBackground": "#e0e0e0",
+    "tab.hoverBackground": "#e4e4e4",
+    "tab.activeForeground": "#1f1f1f",
+    "tab.inactiveForeground": "#6e6e6e",
+    "tab.activeBorderTop": "#005fb8",
+    "statusBar.background": "#005fb8",
+    "statusBar.foreground": "#ffffff",
+    "statusBarItem.hoverBackground": "#ffffff2e",
+    "list.activeSelectionBackground": "#cce4ff",
+    "list.activeSelectionForeground": "#000000",
+    "list.hoverBackground": "#e8e8e8",
+    "menu.background": "#ffffff",
+    "menu.foreground": "#333333"
+  }
+}

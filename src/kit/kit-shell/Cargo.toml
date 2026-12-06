@@ -1,0 +1,12 @@
+[package]
+name = "kit-shell"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kit-commands = { path = "../kit-commands" }
+kit-keymap = { path = "../kit-keymap" }
+kit-layout = { path = "../kit-layout" }
+kit-i18n = { path = "../kit-i18n" }
+egui = "0.36.2"

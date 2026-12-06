@@ -1,0 +1,6 @@
+{
+  // The default layout of the application: the base from `keybindings.json` without any changes.
+  "name": "Default",
+  "description": "The default layout: the built-in shortcuts without changes.",
+  "keybindings": []
+}

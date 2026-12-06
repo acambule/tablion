@@ -1,0 +1,41 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Tablion (Debug)",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--bin=tablion"],
+        "cwd": "${workspaceFolder}/src",
+        "filter": { "name": "tablion", "kind": "bin" }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}/src",
+      "env": { "RUST_BACKTRACE": "1" }
+    },
+    {
+      "name": "Tablion (Release)",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": ["build", "--release", "--bin=tablion"],
+        "cwd": "${workspaceFolder}/src",
+        "filter": { "name": "tablion", "kind": "bin" }
+      },
+      "args": [],
+      "cwd": "${workspaceFolder}/src"
+    },
+    {
+      "name": "Tablion Python (Legacy)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/tablion-legacy/src/main.py",
+      "console": "integratedTerminal",
+      "cwd": "${workspaceFolder}/tablion-legacy/src",
+      "env": {
+        "PYTHONDONTWRITEBYTECODE": "1"
+      }
+    }
+  ]
+}

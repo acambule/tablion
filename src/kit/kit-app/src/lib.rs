@@ -1,0 +1,41 @@
+//! The frame of a desktop application: window, menu or ribbon, sidebars, docking, status bar,
+//! settings, shortcuts, themes, languages and the session. An application implements
+//! [`Application`] and hands it to [`run`] together with its [`Identity`].
+//!
+//! Nothing in here belongs to one application. Changes for a single application go into the
+//! application crate, so that this folder can be replaced by a newer version of the kit.
+
+mod application;
+mod context;
+mod diagnostics;
+mod dialogs;
+mod frame;
+mod module;
+mod run;
+mod session;
+mod settings;
+mod themes;
+mod unsaved;
+
+pub mod testing;
+
+pub use application::{Application, Catalogs, Identity, PanelSpec, View};
+pub use context::{Context, FileChange, file_of, file_tab};
+pub use frame::{KitApp, Paths};
+pub use module::Module;
+pub use run::run;
+pub use unsaved::Answer;
+
+// What an application needs from the other crates of the kit, so that one dependency is enough.
+pub use eframe::{self, egui};
+pub use kit_commands::{self, CommandDef, menu, ribbon};
+pub use kit_i18n::{self, Language, t, tf};
+pub use kit_layout::{Container, PanelId, PanelKind};
+pub use kit_settings::{Kind, SettingDef, app_id};
+pub use kit_shell::{StatusItem, StatusItems, StatusSide};
+
+const EN: &str = include_str!("../catalogs/en.json");
+const DE: &str = include_str!("../catalogs/de.json");
+
+#[cfg(test)]
+mod tests;

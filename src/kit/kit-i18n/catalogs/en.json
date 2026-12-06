@@ -1,0 +1,17 @@
+// Common texts of the application (English, also the fallback language).
+// Keys are flat; `{name}` marks a placeholder that is filled in by `tf`.
+{
+  "language.auto": "Automatic",
+  "language.en": "English",
+  "language.de": "German",
+  "common.ok": "OK",
+  "common.cancel": "Cancel",
+  "common.close": "Close",
+  "common.save": "Save",
+  "common.delete": "Delete",
+  "common.search": "Search",
+  "common.yes": "Yes",
+  "common.no": "No",
+  "common.untitled": "Untitled",
+  "common.unsaved_changes": "{name} has unsaved changes."
+}

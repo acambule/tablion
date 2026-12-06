@@ -1,0 +1,37 @@
+# The window thread does no input or output (rule R1 in docs/architektur.md): files, network
+# and programs are the business of background tasks (`kit-tasks`) and the crates below.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "no file access on the window thread" },
+    { path = "std::fs::read_to_string", reason = "no file access on the window thread" },
+    { path = "std::fs::write", reason = "no file access on the window thread" },
+    { path = "std::fs::read_dir", reason = "no file access on the window thread" },
+    { path = "std::fs::metadata", reason = "no file access on the window thread" },
+    { path = "std::fs::symlink_metadata", reason = "no file access on the window thread" },
+    { path = "std::fs::create_dir", reason = "no file access on the window thread" },
+    { path = "std::fs::create_dir_all", reason = "no file access on the window thread" },
+    { path = "std::fs::remove_file", reason = "files are changed by the operations engine only" },
+    { path = "std::fs::remove_dir", reason = "files are changed by the operations engine only" },
+    { path = "std::fs::remove_dir_all", reason = "files are changed by the operations engine only" },
+    { path = "std::fs::copy", reason = "files are changed by the operations engine only" },
+    { path = "std::fs::rename", reason = "files are changed by the operations engine only" },
+    { path = "std::fs::canonicalize", reason = "paths of operations are never resolved" },
+    { path = "std::fs::File::open", reason = "no file access on the window thread" },
+    { path = "std::fs::File::create", reason = "no file access on the window thread" },
+    { path = "std::path::Path::exists", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::try_exists", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::is_dir", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::is_file", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::is_symlink", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::metadata", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::symlink_metadata", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::read_dir", reason = "asks the file system: not on the window thread" },
+    { path = "std::path::Path::canonicalize", reason = "paths of operations are never resolved" },
+    { path = "std::process::Command::output", reason = "no programs on the window thread" },
+    { path = "std::process::Command::status", reason = "no programs on the window thread" },
+    { path = "std::net::TcpStream::connect", reason = "no network on the window thread" },
+]

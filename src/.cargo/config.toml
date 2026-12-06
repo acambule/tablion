@@ -1,0 +1,10 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+[build]
+target-dir = "dist" # Build output goes to dist/
+
+# Faster linker (optional, install with "dnf install mold")
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]

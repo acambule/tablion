@@ -1,0 +1,7 @@
+// Texts of the application (English).
+{
+  "task.failed": "Background task failed: {reason}",
+  "task.panicked": "Background task crashed: {reason}",
+  "task.timed_out": "A background task did not answer in time and was given up.",
+  "task.rejected": "A background task was not started: {reason}"
+}

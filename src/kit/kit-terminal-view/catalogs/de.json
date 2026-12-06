@@ -1,0 +1,24 @@
+// Texte des Terminal-Moduls (Deutsch).
+{
+  "command.terminal.new": "Neues Terminal",
+  "command.terminal.focus": "Terminal fokussieren",
+  "terminal.title": "Terminal {n}",
+  "terminal.ended": "(beendet)",
+  "terminal.starting": "Terminal wird gestartet …",
+  "terminal.start_failed": "Die Shell startet nicht: {error}",
+  "terminal.exited": "Prozess beendet (Code {code}). Enter startet neu, oder den Tab schließen.",
+  "terminal.copy": "Kopieren",
+  "terminal.paste": "Einfügen",
+  "terminal.select_all": "Alles auswählen",
+  "terminal.close": "Terminal beenden",
+  "settings.category.Terminal": "Terminal",
+
+  "setting.terminal.shell": "Shell",
+  "setting.terminal.shell.description": "Das Programm im Terminal: \"auto\" nimmt die Shell des Systems (SHELL, sonst /bin/sh), sonst ein Pfad. Gilt für neue Terminals.",
+  "setting.terminal.fontSize": "Schriftgröße",
+  "setting.terminal.fontSize.description": "Schriftgröße im Terminal in Punkten.",
+  "setting.terminal.scrollback": "Zeilen zum Zurückscrollen",
+  "setting.terminal.scrollback.description": "Wie viele Zeilen ein Terminal zum Zurückscrollen merkt. Gilt für neue Terminals.",
+  "setting.terminal.copyOnSelect": "Auswahl gleich kopieren",
+  "setting.terminal.copyOnSelect.description": "Ausgewählten Text sofort in die Zwischenablage kopieren (sonst mit Strg+Umschalt+C)."
+}

@@ -1,0 +1,15 @@
+// Texts of the terminal module (English).
+{
+  "command.terminal.new": "New Terminal",
+  "command.terminal.focus": "Focus Terminal",
+  "terminal.title": "Terminal {n}",
+  "terminal.ended": "(ended)",
+  "terminal.starting": "Starting the terminal…",
+  "terminal.start_failed": "The shell does not start: {error}",
+  "terminal.exited": "The process ended (code {code}). Enter starts it again, or close the tab.",
+  "terminal.copy": "Copy",
+  "terminal.paste": "Paste",
+  "terminal.select_all": "Select All",
+  "terminal.close": "End Terminal",
+  "settings.category.Terminal": "Terminal"
+}

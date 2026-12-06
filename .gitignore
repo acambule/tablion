@@ -13,8 +13,12 @@ dist/
 env/
 venv/
 
-# Editor-/IDE-Einstellungen
-.vscode/
+# Editor-/IDE-Einstellungen (die geteilten Dateien von VS Code bleiben im Repository)
+.vscode/*
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/extensions.json
 .idea/
 
 # Test-/Coverage-Cache
@@ -38,3 +42,7 @@ Thumbs.db
 assets/
 log.txt
 console.log
+
+# Rust: Ort der Crate-Bibliothek auf diesem Rechner (src/dist/ ist oben mit dist/ erfasst)
+.kit-library
+target/

@@ -1,0 +1,8 @@
+[package]
+name = "kit-tasks"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# Nothing but the standard library: background work without any user interface.
+[dependencies]

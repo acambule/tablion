@@ -1,0 +1,17 @@
+//! Built-in icon set for the application.
+//!
+//! Icons are addressed by logical names (`"activity.files"`, `"tab.close"`, ...) that are
+//! independent of the embedded SVG files. Each icon is rasterized in white with an alpha channel,
+//! so callers tint it at paint time (`painter.image(texture, rect, uv, tint)`). An application adds
+//! its own with [`register`].
+
+mod builtin;
+mod manager;
+mod render;
+
+pub use builtin::{ICONS, register, registered, svg};
+pub use manager::IconManager;
+pub use render::{Raster, render};
+
+#[cfg(test)]
+mod tests;

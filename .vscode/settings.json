@@ -1,0 +1,29 @@
+{
+  "terminal.integrated.env.linux": {
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "python.envFile": "${workspaceFolder}/.env",
+  "github.copilot.chat.commitMessageGeneration.instructions": [
+    { "file": ".github/instructions/commit-messages.md" }
+  ],
+
+  // Rust: der Workspace liegt in src/, geöffnet wird der Wurzelordner.
+  "rust-analyzer.linkedProjects": ["src/Cargo.toml"],
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.cargo.allTargets": true,
+  // Eigenes Zielverzeichnis, damit rust-analyzer den Bau einer Debug-Sitzung nicht blockiert.
+  "rust-analyzer.cargo.targetDir": "src/dist/analyzer",
+  "editor.formatOnSave": true,
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer"
+  },
+  "[toml]": {
+    "editor.defaultFormatter": "tamasfe.even-better-toml"
+  },
+  "files.watcherExclude": {
+    "**/dist/**": true
+  },
+  "search.exclude": {
+    "**/dist": true
+  }
+}

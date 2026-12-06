@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["kit/*", "app", "xtask"]
+# Everyday `cargo build` / `cargo run` only builds what the application needs.
+default-members = ["app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "EUPL-1.2" # see ../LICENSE and THIRD-PARTY.md
+
+# Rules for the crates of Tablion (not for the copies in kit/): a crate opts in with
+# `[lints] workspace = true`. No `unwrap`, `expect`, `panic!` or unchecked indexing in code that
+# runs in production; tests may use them (see clippy.toml in each crate).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+disallowed_methods = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

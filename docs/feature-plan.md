@@ -1,0 +1,226 @@
+# Tablion (Rust) – Feature-Plan zur Funktionsparität
+
+Stand: 05.12.2026. Grundlage: Tablion 0.9.12 (`tablion-legacy/`, ca. 20 000 Zeilen Python) und `rust-crate-kit` (egui/eframe 0.36, winit 0.30). Technische Regeln: [architektur.md](architektur.md).
+
+Aufwand: **S** = Tage, **M** = 1–3 Wochen, **L** = mehr. Grobe Schätzung, nach Phase 0 neu bewerten.
+
+## 1. Zusammenspiel mit anderen Programmen
+
+Tablion wird für **Wayland** entwickelt (KDE). X11 ist kein Ziel.
+
+egui/winit bringen unter Wayland weder Drag-and-Drop mit anderen Programmen noch eine Datei-Zwischenablage mit, und Strg+C/X/V kommen nicht als Tastendruck bei der Tastenbelegung an. Der Prototyp aus Phase 0 (`spikes/phase0/`) zeigt, dass eine eigene Wayland-Anbindung neben eframe diese Lücke schließt.
+
+## 2. Entscheidungen
+
+### Getroffen (05.12.2026)
+
+| Thema | Entscheidung |
+| --- | --- |
+| Lizenz | Tablion bleibt unter EUPL-1.2. Das Kit gehört uns und darf so mitveröffentlicht werden (Prüfung unten) |
+| Remote | Der gesamte Bereich (OneDrive, Remote-Clouds, Office-Web) bleibt vorerst außen vor |
+| Gruppen-Tabs | Tabs zwischen Gruppen verschieben kommt in Phase 3, Gruppen einklappen später |
+| Plattform | Wayland; X11 wird nicht unterstützt (06.12.2026) |
+| Phase 0 | bestanden, weiter mit eigener Wayland-Anbindung (06.12.2026) |
+| Kit-Änderungen | In `rust-crate-kit` erlaubt, **jeweils nach Absprache**, mit Versionserhöhung (`UEBERNAHME.md`) |
+
+### Offen
+
+| Nr. | Frage | Vorschlag |
+| --- | --- | --- |
+| E4 | Flatpak weiterhin unterstützen? | RPM zuerst, Flatpak danach |
+
+### Lizenzprüfung
+
+Geprüft mit `cargo metadata` über alle Abhängigkeiten der Kit-Anwendung mit den Modulen Explorer und Terminal. Keine Abhängigkeit spricht gegen EUPL-1.2:
+
+| Bestandteil | Lizenz | Folge |
+| --- | --- | --- |
+| Rust-Bibliotheken | MIT, Apache-2.0, BSD, Zlib, ISC, BSL-1.0, Unicode-3.0 (bzw. zur Wahl) | freizügig; Lizenztexte und Vermerke mitliefern |
+| `self_cell` | Apache-2.0 oder GPL-2.0-only | Apache-2.0 wählen |
+| `r-efi` | MIT, Apache-2.0 oder LGPL | MIT/Apache-2.0 wählen |
+| Standardschriften von egui | OFL-1.1, Ubuntu Font Licence 1.0 | behalten ihre eigene Lizenz, Texte mitliefern |
+| Symbole (Codicons) | CC BY 4.0 | behalten ihre Lizenz, Namensnennung (im "Über"-Dialog vorhanden) |
+
+Zu tun: Im Tablion-Repository `LICENSE` und das Feld `license` im Workspace auf EUPL-1.2 setzen; in der `LICENSE` des Kits steht noch der Platzhalter "[Rechteinhaber eintragen]". Neue Abhängigkeiten prüft `cargo deny` in der CI. Dies ist eine technische Prüfung, keine Rechtsberatung.
+
+## 3. Kit: vorhanden und fehlend
+
+**Direkt nutzbar:** Fensterrahmen und Titelleiste, Menü/Ribbon, Aktivitäts-, Seiten- und Statusleiste, Docking-Modell (`kit-layout`, beliebige Teilungen mit eigenen Tabs), Kommandos, Tastenbelegung, Einstellungen, Farbschemata, Übersetzungen (de/en), Sitzungsspeicher, Terminal-Modul, Dateivorlagen.
+
+### Zu ändern
+
+| Crate | Was fehlt | Aufwand |
+| --- | --- | --- |
+| kit-app | Haken für die Anwendung: Start, Tick, Zustand speichern/laden, eigener Tastenkontext | S |
+| kit-app | Zugriff auf Layout und aktives Panel; Dock-Ereignisse an die Anwendung (werden heute verworfen); Layout austauschen | M |
+| kit-app | Bereich für Gruppenleiste/Werkzeugleiste; `NativeOptions`, Fenstersymbol, Startargumente | S |
+| kit-app | Panic-Hook, Logdatei, absturzsicheres Speichern | S |
+| kit-session | defekte oder neuere Sitzungsdatei sichern statt überschreiben | S |
+| kit-shell | Strg+C/X/V an die Tastenbelegung durchreichen, ohne Textfelder zu stören | S–M |
+| kit-shell (Dock) | Tab-Kontextmenü, Icon, Anheften, "+", Überlauf, Doppel-/Mittelklick, Ablageziele außerhalb, eindeutige IDs | M |
+| kit-layout | feste Teilungen 1/2/4, leere Plätze behalten, freies Teilen abschaltbar | M |
+| kit-icons | eigene SVG-Icons registrieren, farbige Icons | S |
+| kit-settings | eigene Einstellungsseiten, Listen | M |
+| neu in kit-app | Schriften-Rückfall auf Systemschriften (sonst Kästchen bei CJK u. a. in Dateinamen) | M |
+
+### Neu zu bauen
+
+| Crate | Aufgabe | Aufwand | Risiko |
+| --- | --- | --- | --- |
+| kit-tasks | Hintergrundaufträge, Abbruch, Fortschritt, UI wecken | M | niedrig |
+| kit-fs | asynchrones Listing mit Metadaten, Beobachtung, Sortierung | L | mittel |
+| kit-fileops | Operations-Engine, Konflikte, Papierkorb, Journal | L | **hoch** (Datensicherheit) |
+| kit-fileview | virtualisierte Detailansicht (Baum, Spalten) und Icon-Ansicht, Auswahl, Gummiband, Umbenennen im Feld | L | mittel–hoch |
+| kit-workspaces (+ view) | **Gruppen-Tabs:** umschaltbare Layouts mit Name und Icon, Leiste, Verschieben zwischen Gruppen | M | mittel |
+| kit-pathbar | Brotkrumen mit Ordnermenüs, Überlauf, Eingabe mit Vervollständigung | M | mittel |
+| kit-dnd | Ziehen von und zu anderen Programmen (Wayland) | M–L | mittel (im Prototyp belegt) |
+| kit-clipboard | Datei-Zwischenablage mit mehreren MIME-Typen | S–M | niedrig–mittel (im Prototyp belegt) |
+| kit-xdg | MIME-Typen, `.desktop`, "Öffnen mit", Standardprogramme, System-Icons | L | mittel |
+| kit-volumes | Laufwerke, Einhängen, Auswerfen (UDisks2) | M | mittel |
+| kit-instance | Einzelinstanz mit Weitergabe der Argumente | S–M | mittel (Fokus unter Wayland) |
+| kit-dialogs | Icon-Auswahl, Dateiauswahl | M | niedrig |
+| kit-thumbnails | Vorschaubilder (neu gegenüber der Python-Version, nach 1.0) | M–L | mittel |
+
+## 4. Phasen
+
+Jede Phase endet mit einer benutzbaren, getesteten Anwendung bzw. einem klaren Ergebnis.
+
+### Phase 0 – Machbarkeit: bestanden (06.12.2026)
+
+| Geprüft unter KDE/Wayland | Ergebnis |
+| --- | --- |
+| Dateien hineinziehen, mit Position, als Kopieren und Verschieben | funktioniert |
+| Dateien hinausziehen, auch als Verschieben | funktioniert |
+| Kopieren per Tastenkürzel in ein anderes Programm | funktioniert |
+| Zweite Instanz aus der Konsole | Fenster blinkt in der Leiste (ohne Aktivierungs-Token erwartbar) |
+| Ziehen aus Ark | wird abgelehnt: Ark liefert keine Dateiliste, sondern `application/x-kde-ark-dndextract-*` (D-Bus), Umsetzung in Phase 5 |
+
+Noch nicht belegt und in Phase 4 bzw. 5 nachzuholen: Ausschneiden in beide Richtungen, Einfügen aus anderen Programmen, Browser, Symlinks, 100 000 Zeilen und Schriften (Phase 2).
+
+### Phase 1 – Gerüst und Kit-Grundlagen: erledigt (06.12.2026)
+
+Der Workspace liegt in `src/`. Alle Pfade in diesen Dokumenten, die mit `app/`, `crates/` oder `kit/` beginnen, sind relativ dazu.
+
+| Bereich | Umsetzung |
+| --- | --- |
+| Projekt | aus dem Kit erzeugt (`--id tablion`), Lizenz EUPL-1.2, `tablion-legacy/` bleibt als Referenz |
+| kit-app 0.3.1 | Haken der Anwendung: `start`, `configure`, `tick`, `overlay`, `key_context`, `save_state`/`restore_state`, `exit`, `icons`; Absturzberichte und Logdatei (`~/.local/state/tablion/`) |
+| kit-session 0.2.0 | defekte oder neuere Sitzungsdatei wird gesichert (letzte 5), Ordner wird beim Schreiben mitgesichert |
+| kit-shell 0.2.0 | Strg+C/X/V erreichen die Tastenbelegung, Textfelder behalten ihr Verhalten |
+| kit-icons 0.2.0 | Anwendungen registrieren eigene SVG-Symbole |
+| kit-settings 0.2.0 | `state_dir()` |
+| kit-tasks 0.1.0 (neu) | Hintergrundaufträge mit Spuren (Lanes), Abbruch, Fristen, Fortschritt, Fehlerfang |
+| Regeln erzwungen | R1 (kein I/O im UI-Crate) und R11 (kein `unwrap`/`expect`/`panic!`/Indizieren) per Clippy; geprüft mit absichtlich verbotenem Code |
+| Prüfung | `cargo deny` (Lizenzen, Quellen), CI in `.github/workflows/ci.yml`, Editor-Konfiguration in `.vscode/` |
+| Nachweis | ein fehlschlagender oder abstürzender Hintergrundjob erzeugt nur eine Meldung (Tests in `app/src/tests.rs`) |
+
+**Nicht geprüft:** der Lauf der CI auf GitHub, die LLDB-Startkonfiguration in VS Code, und ein echter Absturz mit Bericht (getestet ist das Schreiben und Aufräumen der Berichte).
+
+**Auf spätere Phasen verschoben:** Schriften-Rückfall (Phase 2), Layout-Zugriff, Dock-Ereignisse und Bereich für die Gruppenleiste (Phase 3), Texte aus den `.ts`-Dateien (jeweils mit dem Feature), Startargumente (wirken in `main` und `start`, kein Kit-Code nötig).
+
+### Phase 2 – Dateien ansehen (L)
+
+- `kit-fs` (lokal), `kit-fileview`: Details mit aufklappbarem Baum, Liste, Icons.
+- Spalten Name, Größe, Typ, Geändert; ein-/ausblendbar; Sortierung, Ordner zuerst.
+- Mehrfachauswahl, Gummiband, Tippsuche, Tastaturbedienung.
+- Versteckte Dateien (Strg+H), Zoom (Strg+Mausrad, 50–300 %), F5.
+- Navigation: Zurück, Auf; `kit-pathbar` vollständig.
+- Datei öffnen mit Standardprogramm.
+
+**Fertig, wenn** ein Ordner mit 100 000 Einträgen flüssig bleibt und ein hängendes Test-Laufwerk die Oberfläche nicht blockiert.
+
+### Phase 3 – Gruppen, Tabs, Split (L) – Kern von Tablion
+
+- Datei-Tabs: verschieben, neu, schließen, anheften (Navigation im angehefteten Tab öffnet neuen), Mittelklick, Kontextmenü, Ziehen als Ordner.
+- Tab-Gruppen: Standardgruppe (unsichtbar, solange allein), Strg+G "Gruppieren", neue Gruppe (Standard-Tab oder Tabs kopieren), umbenennen mit Icon, schließen mit Rückfrage, Reihenfolge.
+- Split 1/2/4 je Gruppe, Umschalter mit letztem Modus, aktives Pane hervorgehoben, inaktive abgedunkelt.
+- Laufende Sitzungssicherung und Wiederherstellung inklusive Verlauf, Rollposition, Auswahl.
+- Neu: Tabs zwischen Gruppen verschieben.
+
+**Fertig, wenn** eine Sitzung nach `kill -9` vollständig zurückkommt.
+
+### Phase 4 – Dateioperationen (L)
+
+- `kit-fileops` mit Fortschritt, Abbruch, Warteschlange, Konfliktdialog, Journal.
+- Neuer Ordner, neue Datei (mit Umbenennen im Feld; Abbrechen löscht nicht ungefragt), Umbenennen (F2, langsamer Doppelklick), Duplizieren (Strg+D).
+- Löschen in den Papierkorb (Entf), endgültig (Umschalt+Entf, Papierkorb, `/tmp`), immer mit Rückfrage; Hinweis in der Statusleiste für temporäre Ordner.
+- Papierkorb ansehen und wiederherstellen.
+- `kit-clipboard`: Kopieren, Ausschneiden (abgeblendet), Einfügen.
+- Verknüpfung anlegen.
+
+**Fertig, wenn** alle Pflichtfälle aus [architektur.md, Abschnitt 10](architektur.md#10-tests) grün sind. Erst ab hier mit echten Daten benutzen.
+
+### Phase 5 – Drag & Drop und Kontextmenüs (L)
+
+- `kit-dnd` und `kit-clipboard` liegen hinter einer eigenen Schnittstelle, damit sie später durch winit (ab 0.31) ersetzt werden können.
+- "Verknüpfen" (Alt) gibt es nur beim Ziehen innerhalb von Tablion; Wayland kennt zwischen Programmen nur Kopieren, Verschieben und Nachfragen.
+- `kit-dnd` auf Basis von Phase 0: intern zwischen Panes, Tabs, Gruppen, Seitenleiste, Brotkrumen; extern in beide Richtungen.
+- Alt = Link, Strg = kopieren, Umschalt = verschieben; ohne Taste: gleiches Dateisystem verschieben, sonst kopieren; von außen kopieren.
+- Anzeige von Ziel und Aktion; Ark-Extraktion per Ziehen.
+- Vollständiges Kontextmenü für Dateien und Papierkorb mit "Öffnen mit…" (`kit-xdg`).
+
+### Phase 6 – Seitenleiste, Laufwerke, Systemintegration (M–L)
+
+- Navigator: Orte (XDG), Laufwerke, eigene Favoriten (auch bisherige lokale Einträge der Gruppe "Cloud"); Favoriten per Ziehen; umbenennen, Icon, ausblenden, sortieren, auf-/zuklappen.
+- Laufwerke mindestens wie bisher (`/`, `/mnt`, `/media`, `/run/media`), automatisch aktualisiert; Einhängen/Auswerfen als Verbesserung.
+- Einzelinstanz, Argumente (Pfade und `file://`, relative Pfade vor dem Weiterreichen absolut machen).
+- Standard-Dateimanager setzen, `.desktop` mit `%U`.
+
+### Phase 7 – Werkzeuge und Einstellungen (L)
+
+- Rekursive Namenssuche mit Abbruch und fortlaufenden Ergebnissen.
+- Archive: zip, tar(.gz/.bz2/.xz), gz, bz2, xz entpacken; zip und tar erzeugen; Schutz gegen Pfadausbruch.
+- Batch-Umbenennen: Platzhalter, Regex-Modus, `{month_name_de:gN}`, Vorschau (aller Dateien).
+- Eigenschaften: Allgemein, Berechtigungen, Standardprogramm ändern (erst bei OK/Anwenden).
+- Einstellungen (Liste unten), Über-Dialog, Sprache umschalten, Session exportieren/importieren, Werkseinstellung.
+- `tablion-import`: Übernahme aus der Python-Version.
+- RPM-Paket mit den Lizenztexten aller Bestandteile.
+
+**→ Version 1.0 (Parität lokal)**
+
+### Nicht im Umfang: Remote
+
+OneDrive, Remote-Clouds, Dateizuordnungen für Remote-Dateien und die Office-Web-Bearbeitung werden vorerst weder gebaut noch vorbereitet. `Location` bleibt ein Enum, damit sich der Bereich später ergänzen lässt. Eingebundene Netzlaufwerke (NFS, SMB, FUSE) sind normale lokale Pfade und bleiben unterstützt.
+
+## 5. Paritätsliste Einstellungen
+
+| Schlüssel (alt) | Standard | Phase |
+| --- | --- | --- |
+| `language_preference` | system / de / en | 1 |
+| `visible_file_tree_columns`, `show_hidden_files` | alle / aus | 2 |
+| `group_creation_behavior` | `default_tab` / `copy_tabs` | 3 |
+| `middle_click_new_tab_behavior` | Hintergrund / Vordergrund | 3 |
+| `show_group_tab_close_icons`, `show_file_tab_close_icons` | aus | 3 |
+| `application_double_click_behavior` | Starten / Editor (soll auch beim Doppelklick gelten) | 7 |
+| `tablion_editor` (+ Umgebungsvariable `TABLION_EDITOR`) | leer | 7 |
+
+Tastenkürzel wie bisher: F5, Strg+G, Strg+N, Strg+Umschalt+N, Strg+D, Entf, Umschalt+Entf, Strg+C/X/V, Strg+H, F2, Enter, Esc, Strg+Mausrad, Beenden.
+
+## 6. Datenübernahme
+
+| Quelle | Inhalt |
+| --- | --- |
+| `~/.config/Tablion/Tablion/editor_settings.json` | Einstellungen |
+| `~/.config/Tablion/Tablion/navigator.json` | Seitenleiste |
+| `~/.local/state/Tablion/Tablion/session.json` | Gruppen und Tabs (`version: 1`) |
+
+Auch exportierte Bündel (`tablion-session-bundle`, Version 1) einlesen. Die alten Dateien werden nur gelesen. Remote-Tabs, Remote-Einstellungen und Remote-Verbindungen werden nicht übernommen.
+
+## 7. Bewusst anders als bisher
+
+**Fehler, die nicht nachgebaut werden:** Operationen auf dem Symlink-Ziel; Sortieren nach Anzeigetext; vorhandene Ziele still überspringen; dauerhaftes Löschen beim Abbrechen des Umbenennens; Dateiauswahl geht beim Sitzungsladen verloren; Standardprogramme bis zum Neustart zwischengespeichert; gewähltes Icon-Theme ohne Wirkung; Desktop-Eintrag ohne `%U`.
+
+**Nicht übernommen (toter oder halbfertiger Code):** wirkungsloses Filterfeld in den Einstellungen, ausgeblendete globale Navigationsleiste, ungenutzte KDE-Meta+E-Funktion.
+
+**Verbesserungen, in den Phasen enthalten:** Konfliktdialog, abbrechbarer Fortschritt, Vorwärts-Navigation, übliche Kürzel (Strg+T/W/L/F, Alt+Pfeile, Rücktaste).
+
+**Nach 1.0:** Rückgängig, Thumbnails, zusätzliche Spalten, Laufwerksübersicht (`documentation/drives-overview.md`), Terminal im Ordner (Kit-Modul vorhanden).
+
+## 8. Weitere Risiken
+
+| Risiko | Gegenmaßnahme |
+| --- | --- |
+| Eigene Dateiansicht wird aufwendiger als gedacht (egui liefert keine fertige) | früh mit großen Ordnern testen; Auswahlmodell ohne UI |
+| Barrierefreiheit und Eingabemethoden (IME) in selbst gezeichneten Listen | in Phase 2 prüfen |
+| Kit-Änderungen brechen andere Anwendungen aus dem Kit | Erweiterungen mit Standardverhalten, Version erhöhen, Kit-Tests |
+| Verbindung zweier Datenschreiber (alte und neue Version) | eigene Ordner `tablion`, Import nur lesend |
