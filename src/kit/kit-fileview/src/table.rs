@@ -148,6 +148,10 @@ pub struct TableState {
     pending_rename: Option<PathBuf>,
     /// Renaming in the list is off where entries have no names of their own to change (the trash).
     rename_allowed: bool,
+    /// Entries can be dragged out of the list and dropped on it.
+    dnd_allowed: bool,
+    /// How far to scroll with the next frame because entries are dragged to the edge.
+    drag_scroll: f32,
     /// Entries that are shown faded: cut, and not yet pasted.
     dimmed: HashSet<PathBuf>,
     /// The last click on an entry and when (seconds): a second, slow click renames.
@@ -185,6 +189,8 @@ impl Default for TableState {
             rename: None,
             pending_rename: None,
             rename_allowed: true,
+            dnd_allowed: true,
+            drag_scroll: 0.0,
             dimmed: HashSet::new(),
             last_click: None,
             trash: false,
@@ -276,6 +282,11 @@ impl TableState {
 
     /// Starts renaming the entry with this path in a field, as soon as it is among the rows
     /// (a folder that was just made is not read yet). Nothing happens if it never shows up.
+    /// Allows dragging entries out of the list and dropping them on it (the default), or not.
+    pub fn set_dnd_allowed(&mut self, allowed: bool) {
+        self.dnd_allowed = allowed;
+    }
+
     /// Allows renaming in the list (the default), or not.
     pub fn set_rename_allowed(&mut self, allowed: bool) {
         self.rename_allowed = allowed;
@@ -426,6 +437,10 @@ impl TableState {
                 None => {}
             }
         }
+        let step = std::mem::take(&mut self.drag_scroll);
+        if step != 0.0 {
+            scroll = scroll.vertical_scroll_offset((self.last_offset + step).max(0.0));
+        }
         if std::mem::take(&mut self.scroll_top) {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
@@ -547,6 +562,7 @@ impl TableState {
             zoom: self.zoom,
         };
         self.pointer(ui, &response, tree, &geometry, &widths, &mut events);
+        self.drop_target(ui, tree, &geometry);
         if self.focused {
             self.keys(ui, tree, &geometry, &mut events);
         }
@@ -554,6 +570,7 @@ impl TableState {
         if response.hovered()
             && self.band.is_none()
             && !response.dragged()
+            && !kit_dnd::is_active(ui.ctx())
             && let Some(p) = ui
                 .input(|i| i.pointer.hover_pos())
                 .filter(|p| view.contains(*p))
@@ -894,6 +911,9 @@ impl TableState {
                 .is_some_and(|r| self.on_entry(ui, r, p, g, widths));
             // A press on an entry is a click or, later, the drag of the entry; anywhere else it
             // is the start of a rubber band.
+            if on_entry && self.dnd_allowed && self.rename.is_none() {
+                self.begin_drag(ui, tree, g.row_at(p), events);
+            }
             if !on_entry && !tree.rows_cached().is_empty() {
                 self.band = Some(Band {
                     origin: g.content(p),
@@ -981,6 +1001,50 @@ impl TableState {
             }
             events.push(TableEvent::Context(p));
         }
+    }
+
+    /// A drag of entries starts on this row: the entry joins the selection if it is not in it
+    /// (without Ctrl or Shift the press would have chosen it alone), and the selection is dragged.
+    fn begin_drag(
+        &mut self,
+        ui: &Ui,
+        tree: &FolderTree,
+        row: Option<usize>,
+        events: &mut Vec<TableEvent>,
+    ) {
+        let rows = tree.rows_cached();
+        let Some(row) = row.and_then(|i| rows.get(i)) else {
+            return;
+        };
+        if !self.selection.contains(row.id) {
+            let ids: Vec<EntryId> = rows.iter().map(|r| r.id).collect();
+            self.selection.click(&ids, row.id, Mods::default());
+            events.push(TableEvent::Selected);
+        }
+        crate::dragdrop::begin(
+            ui.ctx(),
+            rows.iter().filter(|r| self.selection.contains(r.id)),
+        );
+    }
+
+    /// While entries are dragged: offers the folder under the pointer, marks it, and scrolls
+    /// when the pointer is at the edge.
+    fn drop_target(&mut self, ui: &Ui, tree: &FolderTree, g: &Geometry) {
+        if !self.dnd_allowed || !kit_dnd::is_active(ui.ctx()) {
+            return;
+        }
+        let Some(p) = kit_dnd::pointer(ui.ctx()).filter(|p| g.view.contains(*p)) else {
+            return;
+        };
+        let rows = tree.rows_cached();
+        let index = g.row_at(p);
+        let over = crate::dragdrop::offer(ui.ctx(), index.and_then(|i| rows.get(i)), tree.root());
+        let rect = index.filter(|_| over.on_row).map(|i| {
+            let top = g.view.min.y + i as f32 * g.row_height - g.offset;
+            Rect::from_min_size(pos2(g.view.min.x, top), vec2(g.view.width(), g.row_height))
+        });
+        crate::dragdrop::mark(ui, g.view, rect, over.ok);
+        self.drag_scroll = crate::dragdrop::edge_scroll(ui, g.view, true);
     }
 
     /// Whether a point is on the icon or the name of a row, not on the empty space around.

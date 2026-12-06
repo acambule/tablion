@@ -6,6 +6,7 @@
 //! (`Application::file_changed`).
 
 mod chrome;
+mod dragdrop;
 mod format;
 mod grid;
 mod history;
@@ -27,6 +28,7 @@ pub use table::{Column, MAX_ZOOM, MIN_ZOOM, TableEvent, TableState};
 /// without the explorer module (the module brings the texts itself). Call it once at start-up.
 pub fn register_catalogs() {
     use kit_app::Language;
+    kit_dnd::register_catalogs();
     kit_app::kit_i18n::register(Language::En, EN).expect("built-in catalog is valid");
     kit_app::kit_i18n::register(Language::De, DE).expect("built-in catalog is valid");
 }

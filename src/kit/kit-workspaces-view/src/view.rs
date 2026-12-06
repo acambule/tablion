@@ -55,6 +55,11 @@ pub trait ViewHost<T> {
         None
     }
 
+    /// The folder a tab shows and the name to show for it, if files can be dropped on the tab.
+    fn tab_folder(&self, _tab: &Tab<T>) -> Option<(std::path::PathBuf, String)> {
+        None
+    }
+
     /// Paints the icon of a group into `rect` (about 16 points). The name is the one the group
     /// was given; an unknown name is to be left unpainted.
     fn paint_group_icon(&mut self, _ui: &Ui, _name: &str, _rect: Rect, _color: Color32) {}
@@ -101,6 +106,8 @@ enum Drag {
 #[derive(Default)]
 pub struct WorkspacesView {
     drag: Option<Drag>,
+    /// What files are dragged over and since when (egui time), for bringing it to the front.
+    pub(crate) dwell: Option<((u8, u64), f64)>,
     pub geometry: Geometry,
 }
 
@@ -193,6 +200,15 @@ impl WorkspacesView {
             }
             if response.drag_started() {
                 self.drag = Some(Drag::Group(g.id));
+            }
+            if self.drag.is_none() {
+                let target = g
+                    .pane(g.active)
+                    .and_then(|p| p.active.and_then(|id| p.tab(id)))
+                    .and_then(|tab| host.tab_folder(tab));
+                if self.file_drop(ui, chip, (1, g.id.0), target, !active) {
+                    events.push(Event::ActivateGroup(g.id));
+                }
             }
             let fill = if active {
                 colors.tab_active
@@ -391,6 +407,11 @@ impl WorkspacesView {
             }
             if response.drag_started() {
                 self.drag = Some(Drag::Tab(tab.id));
+                events.push(Event::ActivateTab(tab.id));
+            }
+            if self.drag.is_none()
+                && self.file_drop(ui, rect_tab, (2, tab.id.0), host.tab_folder(tab), !active)
+            {
                 events.push(Event::ActivateTab(tab.id));
             }
             let fill = if active {

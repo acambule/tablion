@@ -75,3 +75,25 @@ fn a_window_that_is_not_on_wayland_gets_no_connection() {
     let result = unsafe { Clipboard::connect(display, std::sync::Arc::new(|| {})) };
     assert!(matches!(result, Err(crate::Error::NotWayland)));
 }
+
+#[test]
+fn the_memory_clipboard_passes_on_events_and_remembers_what_was_dragged() {
+    let clip = Clipboard::memory();
+    let over = Event::DragOver {
+        x: 1.0,
+        y: 2.0,
+        action: crate::DragAction::Copy,
+    };
+    clip.simulate_event(over.clone());
+    assert_eq!(clip.poll(), vec![over]);
+    let files = list(Mode::Copy, &["/a"]);
+    assert_eq!(clip.start_drag(files.clone()), Ok(()));
+    assert_eq!(clip.dragged(), Some(files));
+}
+
+#[test]
+fn ark_names_that_look_like_options_are_refused() {
+    let dir = std::path::Path::new("/nonexistent");
+    assert!(crate::extract_ark("--help", "/x", dir).is_err());
+    assert!(crate::extract_ark("org.x", "-x", dir).is_err());
+}

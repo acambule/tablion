@@ -211,6 +211,7 @@ version = "0.1.0"
 dependencies = [
  "kit-app",
  "kit-clipboard",
+ "kit-dnd",
  "kit-fileops",
  "kit-fileview",
  "kit-fs",
@@ -221,6 +222,7 @@ dependencies = [
  "kit-terminal-view",
  "kit-workspaces",
  "kit-workspaces-view",
+ "kit-xdg",
  "raw-window-handle",
  "serde_json",
  "tablion-core",
@@ -1731,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "kit-clipboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "raw-window-handle",
  "rustix 1.1.6",
@@ -1748,6 +1750,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kit-dnd"
+version = "0.1.0"
+dependencies = [
+ "kit-app",
+]
+
+[[package]]
 name = "kit-fileops"
 version = "0.5.0"
 dependencies = [
@@ -1759,9 +1768,10 @@ dependencies = [
 
 [[package]]
 name = "kit-fileview"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "kit-app",
+ "kit-dnd",
  "kit-fileops",
  "kit-fs",
  "kit-icons",
@@ -1772,7 +1782,7 @@ dependencies = [
 
 [[package]]
 name = "kit-fs"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "kit-tasks",
  "libc",
@@ -1818,9 +1828,10 @@ dependencies = [
 
 [[package]]
 name = "kit-pathbar"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "kit-app",
+ "kit-dnd",
  "kit-fs",
  "kit-icons",
  "kit-tasks",
@@ -1902,11 +1913,16 @@ dependencies = [
 
 [[package]]
 name = "kit-workspaces-view"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "kit-app",
+ "kit-dnd",
  "kit-workspaces",
 ]
+
+[[package]]
+name = "kit-xdg"
+version = "0.1.0"
 
 [[package]]
 name = "kurbo"

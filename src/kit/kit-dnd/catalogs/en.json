@@ -1,0 +1,11 @@
+// Texts of the drag and drop of files (English).
+{
+  "dnd.items.one": "1 item",
+  "dnd.items.other": "{count} items",
+  "dnd.external": "Files from another program",
+  "dnd.auto": "Drop into “{target}”",
+  "dnd.move": "Move to “{target}”",
+  "dnd.copy": "Copy to “{target}”",
+  "dnd.link": "Link in “{target}”",
+  "dnd.refused": "Cannot be dropped here"
+}

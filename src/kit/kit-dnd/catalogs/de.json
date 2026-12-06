@@ -1,0 +1,11 @@
+// Texte zum Ziehen und Ablegen von Dateien (Deutsch).
+{
+  "dnd.items.one": "1 Eintrag",
+  "dnd.items.other": "{count} Einträge",
+  "dnd.external": "Dateien aus einem anderen Programm",
+  "dnd.auto": "In „{target}“ ablegen",
+  "dnd.move": "Nach „{target}“ verschieben",
+  "dnd.copy": "Nach „{target}“ kopieren",
+  "dnd.link": "In „{target}“ verknüpfen",
+  "dnd.refused": "Hier nicht möglich"
+}

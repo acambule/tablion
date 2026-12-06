@@ -37,6 +37,7 @@ struct Harness {
     icons: IconManager,
     time: f64,
     seen: Vec<TableEvent>,
+    dropped: Vec<kit_dnd::Drop>,
     _dir: Temp,
 }
 
@@ -63,6 +64,7 @@ impl Harness {
             icons: IconManager::new(),
             time: 1.0,
             seen: Vec::new(),
+            dropped: Vec::new(),
             _dir: dir,
         };
         // Until the folder has arrived and the layout has settled.
@@ -96,6 +98,7 @@ impl Harness {
             fs,
             icons,
             seen,
+            dropped,
             ..
         } = self;
         for e in fs.poll(10_000) {
@@ -105,6 +108,7 @@ impl Harness {
             egui::CentralPanel::default().show(ui, |ui| {
                 seen.extend(table.show(ui, tree, fs, icons));
             });
+            dropped.extend(kit_dnd::end_frame(ui.ctx()));
         });
         // Nothing is drawn here, so the textures need no upload.
         output.textures_delta.clear();
@@ -505,4 +509,78 @@ fn the_secondary_button_selects_what_is_under_it_and_asks_for_a_menu() {
     h.press_with(below, Modifiers::NONE, PointerButton::Secondary);
     assert!(h.selected().is_empty());
     assert!(h.seen.contains(&TableEvent::Context(below)));
+}
+
+/// Presses on a row, moves to another and lets go there (or just before: `release` false).
+fn drag_row(h: &mut Harness, from: usize, to: usize, mods: Modifiers, release: bool) {
+    let a = h.row_pos(from, 40.0);
+    let b = h.row_pos(to, 40.0);
+    h.frame(vec![Event::PointerMoved(a)], mods);
+    h.frame(
+        vec![Event::PointerButton {
+            pos: a,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: mods,
+        }],
+        mods,
+    );
+    for step in 1..=4 {
+        let at = a + (b - a) * (step as f32 / 4.0);
+        h.frame(vec![Event::PointerMoved(at)], mods);
+    }
+    h.frame(Vec::new(), mods);
+    if release {
+        h.frame(
+            vec![Event::PointerButton {
+                pos: b,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: mods,
+            }],
+            mods,
+        );
+    }
+}
+
+#[test]
+fn dragging_an_entry_onto_a_folder_drops_it_there() {
+    let mut h = Harness::new(&["a", "b"], &["sub"]);
+    // Rows: sub, a, b. Dragging "a" selects it and carries only it.
+    drag_row(&mut h, 1, 0, Modifiers::NONE, false);
+    assert_eq!(h.selected(), ["a"]);
+    let payload = kit_dnd::payload(&h.ctx).expect("a drag is on");
+    assert_eq!(payload.items.len(), 1);
+    assert!(payload.items[0].path.ends_with("a"));
+    h.frame(
+        vec![Event::PointerButton {
+            pos: h.row_pos(0, 40.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+        Modifiers::NONE,
+    );
+    let drop = h.dropped.pop().expect("dropped");
+    assert!(drop.folder.ends_with("sub"));
+    assert!(!kit_dnd::is_active(&h.ctx));
+    // The same keys as everywhere: Ctrl copies.
+    drag_row(&mut h, 2, 0, Modifiers::CTRL, true);
+    let drop = h.dropped.pop().expect("dropped");
+    assert_eq!(drop.action, kit_dnd::Action::Copy);
+}
+
+#[test]
+fn a_drag_of_the_selection_carries_all_of_it_and_nothing_is_taken_in_the_trash() {
+    let mut h = Harness::new(&["a", "b", "c"], &["sub"]);
+    h.click_row(1, Modifiers::NONE);
+    h.click_row(2, CTRL);
+    drag_row(&mut h, 2, 0, Modifiers::NONE, false);
+    let payload = kit_dnd::payload(&h.ctx).expect("a drag is on");
+    assert_eq!(payload.items.len(), 2);
+    kit_dnd::cancel(&h.ctx);
+    h.table.set_dnd_allowed(false);
+    drag_row(&mut h, 1, 0, Modifiers::NONE, true);
+    assert!(h.dropped.is_empty());
+    assert!(!kit_dnd::is_active(&h.ctx));
 }

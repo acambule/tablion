@@ -52,6 +52,12 @@ pub enum FileAction {
     Purge(Vec<Target>),
     /// Everything in these trash folders, deleted for good.
     EmptyTrash(Vec<PathBuf>),
+    /// Entries dropped on a folder: moved, or copied.
+    Transfer {
+        folder: PathBuf,
+        targets: Vec<Target>,
+        copy: bool,
+    },
     /// What the clipboard holds, into a folder: copied, or moved if it was cut.
     Paste {
         folder: PathBuf,
@@ -82,6 +88,8 @@ impl FileAction {
             Self::Restore(_) => "job.restore",
             Self::Purge(_) => "job.delete",
             Self::EmptyTrash(_) => "job.empty_trash",
+            Self::Transfer { copy: true, .. } => "job.copy",
+            Self::Transfer { .. } => "job.move",
             Self::Paste { list, .. } if list.mode == Mode::Cut => "job.move",
             Self::Paste { .. } => "job.copy",
         }

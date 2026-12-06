@@ -15,22 +15,23 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
-use wayland_client::backend::Backend;
+use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
-use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
 };
 
 use crate::formats::{self, FileList};
-use crate::{Error, Event, Wake};
+use crate::{DragAction, DropContent, Error, Event, Wake};
 
 /// The key code (evdev) of the V key. Positions on the keyboard, not letters: another layout
 /// that moves the key is not followed.
@@ -49,6 +50,8 @@ struct Own {
 struct Shared {
     /// The serial of the latest input of the window.
     serial: AtomicU32,
+    /// The serial of the latest press of a pointer button: a drag needs that one.
+    button_serial: AtomicU32,
     /// What another program (or we) put in the clipboard, with the formats it lists.
     offer: Mutex<Option<(WlDataOffer, Vec<String>)>>,
     own: Mutex<Option<Own>>,
@@ -69,6 +72,48 @@ impl Shared {
 enum Command {
     Set { payload: Payload, generation: u64 },
     Clear,
+    Drag { payload: Payload },
+    Accept(bool),
+}
+
+/// What a source is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Clipboard,
+    Drag,
+}
+
+/// The ARK formats of a drag out of an archive.
+const ARK_SERVICE: &str = "application/x-kde-ark-dndextract-service";
+const ARK_PATH: &str = "application/x-kde-ark-dndextract-path";
+
+/// A drag from another program that is over the window.
+struct Incoming {
+    offer: WlDataOffer,
+    mimes: Vec<String>,
+    serial: u32,
+    /// The format to accept it with.
+    accept: String,
+}
+
+fn accepted_format(mimes: &[String]) -> Option<String> {
+    if formats::offers_files(mimes) {
+        Some(formats::URI_LIST.to_owned())
+            .filter(|f| mimes.contains(f))
+            .or_else(|| Some(formats::GNOME_FILES.to_owned()))
+    } else if mimes.iter().any(|m| m == ARK_SERVICE) && mimes.iter().any(|m| m == ARK_PATH) {
+        Some(ARK_SERVICE.to_owned())
+    } else {
+        None
+    }
+}
+
+fn drag_action(action: DndAction) -> DragAction {
+    if action == DndAction::Move {
+        DragAction::Move
+    } else {
+        DragAction::Copy
+    }
 }
 
 /// The data of an offer: the formats it lists.
@@ -80,6 +125,7 @@ struct OfferData {
 struct Source {
     payload: Payload,
     generation: u64,
+    role: Role,
 }
 
 struct State {
@@ -89,6 +135,12 @@ struct State {
     pointer: Option<WlPointer>,
     selection: Option<WlDataOffer>,
     ctrl: bool,
+    /// The surface of the window; drags concern only this one.
+    surface: Option<WlSurface>,
+    drag: Option<Incoming>,
+    /// What the compositor chose for the drag over the window, and where it is.
+    action: DndAction,
+    position: (f32, f32),
 }
 
 pub struct Wayland {
@@ -104,10 +156,26 @@ impl Wayland {
     /// # Safety
     /// `display` must be the live `wl_display` of the window, and [`Wayland::shutdown`] must run
     /// before the display is closed.
-    pub unsafe fn new(display: *mut c_void, wake: Wake) -> Result<Self, Error> {
+    pub unsafe fn new(
+        display: *mut c_void,
+        surface: Option<*mut c_void>,
+        wake: Wake,
+    ) -> Result<Self, Error> {
         // SAFETY: guaranteed by the caller.
         let backend = unsafe { Backend::from_foreign_display(display.cast()) };
         let conn = Connection::from_backend(backend);
+        let surface = match surface {
+            // SAFETY: guaranteed by the caller; the interface matches the pointer.
+            Some(ptr) => Some(
+                unsafe { ObjectId::from_ptr(WlSurface::interface(), ptr.cast()) }
+                    .map_err(|e| Error::Connect(format!("surface id: {e}")))
+                    .and_then(|id| {
+                        WlSurface::from_id(&conn, id)
+                            .map_err(|e| Error::Connect(format!("surface: {e}")))
+                    })?,
+            ),
+            None => None,
+        };
         let (globals, mut events) = registry_queue_init::<State>(&conn)
             .map_err(|e| Error::Connect(format!("registry: {e}")))?;
         let qh = events.handle();
@@ -121,6 +189,7 @@ impl Wayland {
 
         let shared = Arc::new(Shared {
             serial: AtomicU32::new(0),
+            button_serial: AtomicU32::new(0),
             offer: Mutex::new(None),
             own: Mutex::new(None),
             generation: AtomicU64::new(0),
@@ -134,6 +203,10 @@ impl Wayland {
             pointer: None,
             selection: None,
             ctrl: false,
+            surface,
+            drag: None,
+            action: DndAction::None,
+            position: (0.0, 0.0),
         };
         events
             .roundtrip(&mut state)
@@ -204,6 +277,19 @@ impl Wayland {
             payload,
             generation,
         })
+    }
+
+    pub fn start_drag(&self, list: FileList) -> Result<(), Error> {
+        self.alive()?;
+        if self.shared.button_serial.load(Ordering::Relaxed) == 0 {
+            return Err(Error::NoInput);
+        }
+        let payload: Payload = Arc::new(formats::payload(&list));
+        self.send(Command::Drag { payload })
+    }
+
+    pub fn accept_drop(&self, accept: bool) {
+        let _ = self.send(Command::Accept(accept));
     }
 
     pub fn clear(&self) {
@@ -326,6 +412,18 @@ fn read_until(mut reader: std::io::PipeReader, deadline: Instant) -> Result<Vec<
     }
 }
 
+/// What the program may do with the files: with `on` copy or move, else nothing.
+fn set_actions(offer: &WlDataOffer, on: bool) {
+    if offer.version() < 3 {
+        return;
+    }
+    if on {
+        offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
+    } else {
+        offer.set_actions(DndAction::None, DndAction::None);
+    }
+}
+
 fn mimes_of(offer: &WlDataOffer) -> Vec<String> {
     offer
         .data::<OfferData>()
@@ -404,6 +502,30 @@ impl Worker {
         }
     }
 
+    fn start_drag(&mut self, payload: Payload, qh: &QueueHandle<State>) {
+        let serial = self.state.shared.button_serial.load(Ordering::Relaxed);
+        let Some(surface) = self.state.surface.clone().filter(|_| serial != 0) else {
+            self.state.shared.push(Event::DragEnded);
+            return;
+        };
+        let source = self.manager.create_data_source(
+            qh,
+            Source {
+                payload: payload.clone(),
+                generation: 0,
+                role: Role::Drag,
+            },
+        );
+        for (mime, _) in payload.iter() {
+            source.offer(mime.clone());
+        }
+        if source.version() >= 3 {
+            source.set_actions(DndAction::Copy | DndAction::Move);
+        }
+        self.device
+            .start_drag(Some(&source), &surface, None, serial);
+    }
+
     /// Reads what is waiting on the connection, so that the serial of a key that was pressed
     /// just now is known.
     fn take_in_input(&mut self) {
@@ -438,6 +560,7 @@ impl Worker {
                     Source {
                         payload: payload.clone(),
                         generation,
+                        role: Role::Clipboard,
                     },
                 );
                 for (mime, _) in payload.iter() {
@@ -446,8 +569,109 @@ impl Worker {
                 self.device.set_selection(Some(&source), serial);
             }
             Command::Clear => self.device.set_selection(None, serial),
+            Command::Drag { payload } => self.start_drag(payload, qh),
+            Command::Accept(accept) => {
+                if let Some(drag) = &self.state.drag {
+                    if accept {
+                        drag.offer.accept(drag.serial, Some(drag.accept.clone()));
+                        set_actions(&drag.offer, true);
+                    } else {
+                        drag.offer.accept(drag.serial, None);
+                        set_actions(&drag.offer, false);
+                    }
+                }
+            }
         }
         let _ = self.conn.flush();
+    }
+}
+
+impl State {
+    fn push_over(&self) {
+        if self.drag.is_some() {
+            self.shared.push(Event::DragOver {
+                x: self.position.0,
+                y: self.position.1,
+                action: drag_action(self.action),
+            });
+        }
+    }
+}
+
+/// Reads what was dropped, on a thread of its own (the other program may be slow), and reports
+/// it. A copy is reported as finished to the source; after a move it is not: the source might
+/// delete its files, and it is the application that moves them.
+fn take_drop(conn: &Connection, shared: Arc<Shared>, drag: Incoming, action: DragAction) {
+    let wanted: Vec<String> = if formats::offers_files(&drag.mimes) {
+        formats::wanted(&drag.mimes)
+    } else {
+        vec![ARK_SERVICE.to_owned(), ARK_PATH.to_owned()]
+    };
+    let mut readers = Vec::new();
+    for mime in wanted {
+        let Ok((reader, writer)) = std::io::pipe() else {
+            continue;
+        };
+        drag.offer.receive(mime.clone(), writer.as_fd());
+        readers.push((mime, reader, writer));
+    }
+    // The requests must be on their way before our ends of the pipes are closed.
+    let _ = conn.flush();
+    let conn = conn.clone();
+    let thread_shared = shared.clone();
+    let spawned = std::thread::Builder::new()
+        .name("drop-read".into())
+        .spawn(move || {
+            let deadline = Instant::now() + DROP_WAIT;
+            let mut parts = Vec::new();
+            let mut failed = None;
+            for (mime, reader, writer) in readers {
+                drop(writer);
+                match read_until(reader, deadline) {
+                    Ok(bytes) => parts.push((mime, bytes)),
+                    Err(e) => failed = Some(e),
+                }
+            }
+            let content = match failed {
+                Some(e) => Err(e),
+                None => content_of(&drag.mimes, &parts),
+            };
+            if action == DragAction::Copy {
+                drag.offer.finish();
+            }
+            drag.offer.destroy();
+            let _ = conn.flush();
+            thread_shared.push(Event::Dropped { content, action });
+        });
+    if spawned.is_err() {
+        shared.push(Event::Dropped {
+            content: Err(Error::Io("thread".into())),
+            action,
+        });
+    }
+}
+
+/// How long a drop waits for the program that dragged.
+const DROP_WAIT: Duration = Duration::from_secs(10);
+
+fn content_of(mimes: &[String], parts: &[(String, Vec<u8>)]) -> Result<DropContent, Error> {
+    if formats::offers_files(mimes) {
+        return match formats::parse(parts).map_err(|_| Error::TooMany)? {
+            Some(list) => Ok(DropContent::Files(list)),
+            None => Err(Error::Io("no files".into())),
+        };
+    }
+    let text = |mime: &str| {
+        parts
+            .iter()
+            .find(|(m, _)| m == mime)
+            .and_then(|(_, b)| String::from_utf8(b.clone()).ok())
+            .map(|t| t.trim_end_matches('\0').trim().to_owned())
+            .filter(|t| !t.is_empty())
+    };
+    match (text(ARK_SERVICE), text(ARK_PATH)) {
+        (Some(service), Some(path)) => Ok(DropContent::Ark { service, path }),
+        _ => Err(Error::Io("no archive".into())),
     }
 }
 
@@ -457,7 +681,7 @@ impl Dispatch<WlDataDevice, ()> for State {
         _: &WlDataDevice,
         event: wl_data_device::Event,
         _: &(),
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
@@ -467,10 +691,51 @@ impl Dispatch<WlDataDevice, ()> for State {
                 }
                 publish(state);
             }
-            // Dragging is not ours: the offer of a drag is dropped unanswered.
             wl_data_device::Event::Enter {
-                id: Some(offer), ..
-            } => offer.destroy(),
+                serial,
+                surface,
+                x,
+                y,
+                id: Some(offer),
+            } => {
+                let mimes = mimes_of(&offer);
+                match accepted_format(&mimes) {
+                    Some(accept) if state.surface.as_ref() == Some(&surface) => {
+                        offer.accept(serial, Some(accept.clone()));
+                        set_actions(&offer, true);
+                        state.action = DndAction::None;
+                        state.position = (x as f32, y as f32);
+                        state.drag = Some(Incoming {
+                            offer,
+                            mimes,
+                            serial,
+                            accept,
+                        });
+                        state.push_over();
+                    }
+                    // Not for us, or nothing we can take: the other program shows that.
+                    _ => {
+                        offer.accept(serial, None);
+                        offer.destroy();
+                    }
+                }
+            }
+            wl_data_device::Event::Motion { x, y, .. } => {
+                state.position = (x as f32, y as f32);
+                state.push_over();
+            }
+            wl_data_device::Event::Leave => {
+                if let Some(drag) = state.drag.take() {
+                    drag.offer.destroy();
+                    state.shared.push(Event::DragLeave);
+                }
+            }
+            wl_data_device::Event::Drop => {
+                if let Some(drag) = state.drag.take() {
+                    let action = drag_action(state.action);
+                    take_drop(conn, state.shared.clone(), drag, action);
+                }
+            }
             _ => {}
         }
     }
@@ -482,17 +747,26 @@ impl Dispatch<WlDataDevice, ()> for State {
 
 impl Dispatch<WlDataOffer, OfferData> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &WlDataOffer,
         event: wl_data_offer::Event,
         data: &OfferData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_data_offer::Event::Offer { mime_type } = event
-            && let Ok(mut mimes) = data.mimes.lock()
-        {
-            mimes.push(mime_type);
+        match event {
+            wl_data_offer::Event::Offer { mime_type } => {
+                if let Ok(mut mimes) = data.mimes.lock() {
+                    mimes.push(mime_type);
+                }
+            }
+            wl_data_offer::Event::Action {
+                dnd_action: WEnum::Value(action),
+            } if action != state.action => {
+                state.action = action;
+                state.push_over();
+            }
+            _ => {}
         }
     }
 }
@@ -518,6 +792,16 @@ impl Dispatch<WlDataSource, Source> for State {
                             let _ = std::fs::File::from(fd).write_all(bytes);
                         }
                     });
+            }
+            wl_data_source::Event::DndDropPerformed => {
+                if data.role == Role::Drag {
+                    state.shared.push(Event::DragEnded);
+                }
+            }
+            wl_data_source::Event::DndFinished => source.destroy(),
+            wl_data_source::Event::Cancelled if data.role == Role::Drag => {
+                source.destroy();
+                state.shared.push(Event::DragEnded);
             }
             wl_data_source::Event::Cancelled => {
                 source.destroy();
@@ -581,6 +865,7 @@ impl Dispatch<WlPointer, ()> for State {
         } = event
         {
             state.shared.serial.store(serial, Ordering::Relaxed);
+            state.shared.button_serial.store(serial, Ordering::Relaxed);
         }
     }
 }

@@ -509,7 +509,13 @@ fn a_link_points_to_the_entry_and_keeps_both() {
             .unwrap_or(false)
     });
     assert!(exists(&dir, "a.txt"));
-    assert_eq!(app.message(), None);
+    // The report of the finished job may already be there; nothing went wrong.
+    let done = kit_app::tf("job.done", &[("label", kit_app::t("job.link"))]);
+    assert!(
+        app.message().is_none_or(|m| m == done),
+        "{:?}",
+        app.message()
+    );
 }
 
 #[test]
@@ -867,4 +873,234 @@ fn emptying_the_trash_asks_and_leaves_it_empty() {
     });
     assert!(!exists(&dir, "Trash/files/a.txt") && !exists(&dir, "Trash/files/b.txt"));
     assert!(!app.application().enabled_for_test("file.emptyTrash"));
+}
+
+// ---- context menu ----
+
+#[test]
+fn the_context_menu_asks_for_programs_and_shows_what_comes_back() {
+    use crate::openwith::AppChoice;
+    use kit_xdg::mime::Database;
+    use kit_xdg::{App, Catalog};
+    let text = "[Desktop Entry]\nType=Application\nName=Editor\nExec=ed %F\nMimeType=text/plain;\n";
+    let editor = App::parse("ed.desktop", std::path::Path::new("/ed.desktop"), text, &[])
+        .expect("a valid entry");
+    let open_with = crate::openwith::OpenWith::with_catalog(Catalog::from_parts(
+        vec![editor],
+        "",
+        Database::default(),
+    ));
+    let dir = Temp::new("menu");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None).with_open_with(open_with),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+
+    // Nothing selected: the menu is about the folder and has nothing to look up.
+    app.application_mut().open_menu_for_test();
+    assert_eq!(app.application_mut().menu_apps_for_test(), Some(vec![]));
+
+    desk(&mut app).select_for_test(&["a.txt"]);
+    app.application_mut().open_menu_for_test();
+    assert_eq!(
+        app.application_mut().menu_apps_for_test(),
+        None,
+        "looking up"
+    );
+    until(&mut app, &ctx, "the programs arrive", |app| {
+        app.application_mut().menu_apps_for_test().is_some()
+    });
+    assert_eq!(
+        app.application_mut().menu_apps_for_test(),
+        Some(vec![AppChoice {
+            id: "ed.desktop".into(),
+            name: "Editor".into()
+        }])
+    );
+}
+
+#[test]
+fn open_enters_a_folder_and_open_in_tab_makes_a_tab() {
+    let dir = Temp::new("open-cmd");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    // A file has no tab to open in.
+    desk(&mut app).select_for_test(&["a.txt"]);
+    assert!(!app.application_mut().enabled_for_test("file.openTab"));
+    assert!(app.application_mut().enabled_for_test("file.copyPath"));
+    desk(&mut app).select_for_test(&["sub"]);
+    assert!(app.application_mut().enabled_for_test("file.openTab"));
+    let tabs = counts(&mut app).1;
+    app.execute("file.openTab", &ctx);
+    testing::frame(&mut app, &ctx);
+    assert_eq!(counts(&mut app).1, tabs + 1);
+    assert_eq!(
+        app.application().pane_folder(),
+        Some(dir.0.join("sub").as_path())
+    );
+}
+
+#[test]
+fn open_on_one_folder_goes_into_it() {
+    let dir = Temp::new("open-enter");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    desk(&mut app).select_for_test(&["sub"]);
+    app.execute("file.open", &ctx);
+    testing::frame(&mut app, &ctx);
+    assert_eq!(
+        app.application().pane_folder(),
+        Some(dir.0.join("sub").as_path())
+    );
+}
+
+// ---- drag and drop ----
+
+fn dropped(dir: &Temp, name: &str, action: kit_dnd::Action) -> kit_dnd::Drop {
+    kit_dnd::Drop {
+        items: vec![kit_dnd::Item {
+            path: dir.0.join(name),
+            ident: None,
+            is_dir: false,
+        }],
+        folder: dir.0.join("sub"),
+        action,
+    }
+}
+
+#[test]
+fn a_drop_without_a_key_moves_on_the_same_device() {
+    let dir = Temp::new("dnd-auto");
+    let (mut app, ctx) = started(&dir);
+    let drop = dropped(&dir, "a.txt", kit_dnd::Action::Auto);
+    app.application_mut().drop_for_test(drop, &ctx);
+    until(&mut app, &ctx, "the file is in sub", |_| {
+        exists(&dir, "sub/a.txt")
+    });
+    assert!(!exists(&dir, "a.txt"), "moved, not copied");
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it reads only the folder of its own in the temp folder"
+)]
+fn a_drop_with_ctrl_copies_and_with_alt_links() {
+    let dir = Temp::new("dnd-copy");
+    let (mut app, ctx) = started(&dir);
+    let drop = dropped(&dir, "a.txt", kit_dnd::Action::Copy);
+    app.application_mut().drop_for_test(drop, &ctx);
+    until(&mut app, &ctx, "the copy is in sub", |_| {
+        exists(&dir, "sub/a.txt")
+    });
+    assert!(exists(&dir, "a.txt"));
+    let drop = dropped(&dir, "a.txt", kit_dnd::Action::Link);
+    app.application_mut().drop_for_test(drop, &ctx);
+    until(&mut app, &ctx, "a link is in sub", |_| {
+        std::fs::read_dir(dir.0.join("sub"))
+            .map(|d| {
+                d.flatten()
+                    .any(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
+            })
+            .unwrap_or(false)
+    });
+}
+
+fn files_from_outside(dir: &Temp, name: &str) -> kit_clipboard::DropContent {
+    kit_clipboard::DropContent::Files(FileList {
+        mode: Mode::Copy,
+        paths: vec![dir.0.join(name)],
+    })
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+fn files_dropped_from_another_program_are_copied_or_moved_as_the_drag_says() {
+    let dir = Temp::new("dnd-outside");
+    let (mut app, ctx) = started(&dir);
+    app.application_mut().drop_from_outside_for_test(
+        files_from_outside(&dir, "a.txt"),
+        kit_clipboard::DragAction::Copy,
+        dir.0.join("sub"),
+        &ctx,
+    );
+    until(&mut app, &ctx, "the copy is in sub", |_| {
+        exists(&dir, "sub/a.txt")
+    });
+    assert!(exists(&dir, "a.txt"), "a copy leaves the original");
+    std::fs::write(dir.0.join("b.txt"), "b").expect("file");
+    app.application_mut().drop_from_outside_for_test(
+        files_from_outside(&dir, "b.txt"),
+        kit_clipboard::DragAction::Move,
+        dir.0.join("sub"),
+        &ctx,
+    );
+    until(&mut app, &ctx, "the file is in sub", |_| {
+        exists(&dir, "sub/b.txt")
+    });
+    assert!(!exists(&dir, "b.txt"), "a move takes it away");
+}
+
+#[test]
+fn a_drag_from_another_program_is_shown_until_it_leaves_or_drops() {
+    let clip = Clipboard::memory();
+    let dir = Temp::new("dnd-over");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None).with_clipboard(clip.clone()),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    assert!(!kit_dnd::is_active(&ctx));
+    clip.simulate_event(kit_clipboard::Event::DragOver {
+        x: 50.0,
+        y: 50.0,
+        action: kit_clipboard::DragAction::Copy,
+    });
+    testing::frame(&mut app, &ctx);
+    assert!(kit_dnd::is_active(&ctx));
+    clip.simulate_event(kit_clipboard::Event::DragLeave);
+    testing::frame(&mut app, &ctx);
+    assert!(!kit_dnd::is_active(&ctx));
+}
+
+#[test]
+fn a_drag_that_leaves_the_window_goes_on_as_a_drag_of_the_files() {
+    let dir = Temp::new("dnd-out");
+    let (mut app, ctx, clip) = started_with_clipboard(&dir);
+    app.application_mut().drag_out_for_test(kit_dnd::Payload {
+        items: vec![kit_dnd::Item {
+            path: dir.0.join("a.txt"),
+            ident: None,
+            is_dir: false,
+        }],
+    });
+    let _ = &ctx;
+    assert_eq!(
+        clip.dragged(),
+        Some(FileList {
+            mode: Mode::Copy,
+            paths: vec![dir.0.join("a.txt")]
+        })
+    );
 }

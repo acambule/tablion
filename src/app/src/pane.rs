@@ -17,6 +17,7 @@ use kit_tasks::Wake;
 use tablion_core::TabState;
 
 use crate::fileops::{ClipAction, FileAction, Target, is_temporary};
+use crate::openwith::AppChoice;
 
 /// Answers of the readers taken in per frame.
 const EVENTS_PER_FRAME: usize = 256;
@@ -34,6 +35,29 @@ pub enum PaneEvent {
     File(FileAction),
     /// The user asks of the clipboard.
     Clip(ClipAction),
+    /// The context menu opened on these files: the application finds the programs for them and
+    /// hands them back with `Pane::set_open_with`.
+    OpenWithList(Vec<PathBuf>),
+    /// Open these files with the program of this desktop file ID.
+    OpenWith { app: String, paths: Vec<PathBuf> },
+}
+
+/// The context menu while it is open.
+struct ContextMenu {
+    pos: egui::Pos2,
+    /// The files it is about (empty on the free place of the list).
+    paths: Vec<PathBuf>,
+    /// The programs for `paths`; `None` while they are looked up.
+    apps: Option<Vec<AppChoice>>,
+}
+
+/// One line of the context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuLine {
+    Command(&'static str),
+    Separator,
+    /// The submenu with the programs that open the files.
+    OpenWith,
 }
 
 /// How often a folder that cannot be watched is read again.
@@ -102,8 +126,12 @@ pub struct Pane {
     /// A new entry that gets a field for its name as soon as the list shows it, and since when
     /// it is waited for.
     rename_wanted: Option<(PathBuf, Instant)>,
-    /// Where the context menu is open, if it is.
-    menu: Option<egui::Pos2>,
+    /// The context menu, if it is open.
+    menu: Option<ContextMenu>,
+    /// Whether the clipboard holds files to paste (the application knows, the pane does not).
+    paste_available: bool,
+    /// A text for the clipboard of the window, put there while drawing.
+    copy_text: Option<String>,
 }
 
 impl Pane {
@@ -120,6 +148,8 @@ impl Pane {
             unwatched_since: Instant::now(),
             rename_wanted: None,
             menu: None,
+            paste_available: true,
+            copy_text: None,
             icons: IconManager::new(),
             history: History::new(start),
             show_hidden: false,
@@ -479,7 +509,9 @@ impl Pane {
             "file.rename" => Some(!trash && self.selection().len() == 1),
             "file.duplicate" | "file.link" | "file.cut" => Some(!trash && selected),
             "file.newFolder" | "file.newFile" | "file.paste" => Some(!trash),
-            "file.trash" | "file.delete" | "file.copy" => Some(selected),
+            "file.trash" | "file.delete" | "file.copy" | "file.open" => Some(selected),
+            "file.openTab" => Some(!trash && self.targets().iter().any(|t| t.is_dir)),
+            "file.copyPath" => Some(!trash && selected),
             "file.restore" => Some(trash && selected),
             "file.emptyTrash" => Some(trash && self.can_empty_trash()),
             // Columns belong to the details only.
@@ -525,6 +557,10 @@ impl Pane {
                 key,
                 descending: self.sort.descending,
             });
+            return true;
+        }
+        if matches!(command, "file.open" | "file.openTab" | "file.copyPath") {
+            self.open_command(command);
             return true;
         }
         if command.starts_with("file.") {
@@ -595,6 +631,19 @@ impl Pane {
         self.table.set_trash(trash);
         self.table.set_rename_allowed(!trash);
         self.grid.set_rename_allowed(!trash);
+        // Nothing is dragged out of the trash or dropped into it: that is what restore and delete are for.
+        self.table.set_dnd_allowed(!trash);
+        self.grid.set_dnd_allowed(!trash);
+    }
+
+    #[cfg(test)]
+    pub fn open_menu_for_test(&mut self, out: &mut Vec<PaneEvent>) {
+        self.open_menu(egui::pos2(10.0, 10.0), out);
+    }
+
+    #[cfg(test)]
+    pub fn menu_apps_for_test(&self) -> Option<Vec<AppChoice>> {
+        self.menu.as_ref().and_then(|m| m.apps.clone())
     }
 
     /// Selects the entries with these names, and only them.
@@ -639,6 +688,40 @@ impl Pane {
             .map(|n| format!("{base} ({n})"))
             .find(|name| !taken(name))
             .unwrap_or_else(|| base.to_owned())
+    }
+
+    /// Open the selected entries, in a new tab, or copy their paths as text. Nothing selected,
+    /// nothing done (R5).
+    fn open_command(&mut self, command: &str) {
+        let targets = self.targets();
+        match command {
+            "file.open" => {
+                // One folder is entered here; several open in tabs; files with their program.
+                let folders = targets.iter().filter(|t| t.is_dir).count();
+                for target in targets {
+                    if !target.is_dir {
+                        self.events.push(PaneEvent::Open(target.path));
+                    } else if folders == 1 && !self.is_trash() {
+                        self.go(target.path);
+                    } else {
+                        self.events.push(PaneEvent::NewTab(target.path));
+                    }
+                }
+            }
+            "file.openTab" if !self.is_trash() => {
+                for target in targets.into_iter().filter(|t| t.is_dir) {
+                    self.events.push(PaneEvent::NewTab(target.path));
+                }
+            }
+            "file.copyPath" if !self.is_trash() && !targets.is_empty() => {
+                let lines: Vec<String> = targets
+                    .iter()
+                    .map(|t| t.path.to_string_lossy().into_owned())
+                    .collect();
+                self.copy_text = Some(lines.join("\n"));
+            }
+            _ => {}
+        }
     }
 
     /// The commands of the trash: what is done to entries in it.
@@ -957,7 +1040,7 @@ impl Pane {
                 TableEvent::Sorted(sort) => self.sort = sort,
                 TableEvent::Retry => self.refresh(),
                 TableEvent::Selected => {}
-                TableEvent::Context(pos) => self.menu = Some(pos),
+                TableEvent::Context(pos) => self.open_menu(pos, &mut out),
                 TableEvent::Rename { .. } if self.is_trash() => {}
                 TableEvent::Rename { path, new_name } => {
                     let target = self
@@ -972,85 +1055,174 @@ impl Pane {
                 }
             }
         }
+        // Shift+F10 opens the menu where the pointer is.
+        let key = ui.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::F10));
+        if key && self.focused() && self.menu.is_none() {
+            let at = ui
+                .input(|i| i.pointer.hover_pos())
+                .filter(|p| ui.max_rect().contains(*p))
+                .unwrap_or_else(|| ui.max_rect().left_top() + egui::vec2(48.0, 64.0));
+            self.open_menu(at, &mut out);
+        }
         self.context_menu(ui, &mut out);
+        if let Some(text) = self.copy_text.take() {
+            ui.ctx().copy_text(text);
+        }
         out.append(&mut self.events);
         out
     }
 
-    /// The commands of the context menu; `None` is a separator.
-    fn menu_items(&self) -> Vec<Option<&'static str>> {
+    /// Opens the context menu and asks for the programs that open the selected files.
+    fn open_menu(&mut self, pos: egui::Pos2, out: &mut Vec<PaneEvent>) {
+        let paths: Vec<PathBuf> = self.targets().into_iter().map(|t| t.path).collect();
+        let apps = if paths.is_empty() {
+            Some(Vec::new())
+        } else {
+            out.push(PaneEvent::OpenWithList(paths.clone()));
+            None
+        };
+        self.menu = Some(ContextMenu { pos, paths, apps });
+    }
+
+    /// The programs for these files have been found: the menu shows them if it is still about
+    /// the same files.
+    pub fn set_open_with(&mut self, paths: &[PathBuf], apps: Vec<AppChoice>) {
+        if let Some(menu) = self.menu.as_mut()
+            && menu.paths == paths
+        {
+            menu.apps = Some(apps);
+        }
+    }
+
+    /// Whether the clipboard holds files, for the entry "Paste".
+    pub fn set_paste_available(&mut self, available: bool) {
+        self.paste_available = available;
+    }
+
+    /// The lines of the context menu.
+    fn menu_items(&self) -> Vec<MenuLine> {
+        use MenuLine::{Command as C, OpenWith, Separator as S};
         let on_entry = !self.selection().is_empty();
-        let items: &[Option<&'static str>] = match (self.is_trash(), on_entry) {
+        let items: &[MenuLine] = match (self.is_trash(), on_entry) {
             (true, true) => &[
-                Some("file.restore"),
-                Some("file.copy"),
-                Some("file.delete"),
-                None,
-                Some("file.emptyTrash"),
+                C("file.open"),
+                S,
+                C("file.restore"),
+                C("file.copy"),
+                C("file.delete"),
+                S,
+                C("file.emptyTrash"),
             ],
-            (true, false) => &[Some("file.emptyTrash")],
+            (true, false) => &[C("file.emptyTrash"), S, C("view.refresh")],
             (false, true) => &[
-                Some("file.cut"),
-                Some("file.copy"),
-                Some("file.paste"),
-                None,
-                Some("file.rename"),
-                Some("file.duplicate"),
-                Some("file.link"),
-                None,
-                Some("file.trash"),
-                Some("file.delete"),
+                C("file.open"),
+                C("file.openTab"),
+                OpenWith,
+                S,
+                C("file.cut"),
+                C("file.copy"),
+                C("file.paste"),
+                C("file.copyPath"),
+                S,
+                C("file.rename"),
+                C("file.duplicate"),
+                C("file.link"),
+                S,
+                C("file.trash"),
+                C("file.delete"),
             ],
             (false, false) => &[
-                Some("file.newFolder"),
-                Some("file.newFile"),
-                None,
-                Some("file.paste"),
+                C("file.newFolder"),
+                C("file.newFile"),
+                S,
+                C("file.paste"),
+                S,
+                C("view.refresh"),
+                C("view.hidden"),
             ],
         };
         items.to_vec()
     }
 
+    /// Whether the menu may offer this command now (the pane's own rule, and for "Paste" what
+    /// the clipboard holds).
+    fn menu_enabled(&self, command: &str) -> bool {
+        if command == "file.paste" && !self.paste_available {
+            return false;
+        }
+        self.enabled(command).unwrap_or(true)
+    }
+
     /// The menu of the secondary button: it only hands commands to the application.
     fn context_menu(&mut self, ui: &mut Ui, out: &mut Vec<PaneEvent>) {
-        let Some(pos) = self.menu else {
+        let Some(menu) = self.menu.as_ref() else {
             return;
         };
+        let (pos, paths) = (menu.pos, menu.paths.clone());
+        let apps = menu.apps.clone();
         let items = self.menu_items();
-        let mut chosen = None;
-        let area = egui::Area::new(ui.id().with("context-menu"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(180.0);
-                    ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-                        for item in &items {
-                            let Some(command) = item else {
-                                ui.separator();
-                                continue;
-                            };
-                            let enabled = self.enabled(command).unwrap_or(true);
-                            let label = t(&format!("command.{command}")).to_string();
-                            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                                chosen = Some(*command);
-                            }
+        let mut chosen: Option<&'static str> = None;
+        let mut program: Option<String> = None;
+        let mut open = true;
+        let hidden = self.show_hidden;
+        let id = ui.id().with("context-menu");
+        let popup = egui::Popup::new(id, ui.ctx().clone(), pos, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(Layout::top_down_justified(Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .open_bool(&mut open);
+        popup.show(|ui| {
+            ui.set_min_width(190.0);
+            for item in &items {
+                match item {
+                    MenuLine::Separator => {
+                        ui.separator();
+                    }
+                    MenuLine::Command(command) => {
+                        let title = t(&format!("command.{command}")).to_owned();
+                        let label = title.as_str();
+                        let enabled = self.menu_enabled(command);
+                        let response = if *command == "view.hidden" {
+                            ui.add_enabled(enabled, egui::Checkbox::new(&mut { hidden }, label))
+                        } else {
+                            ui.add_enabled(enabled, egui::Button::new(label))
+                        };
+                        if response.clicked() {
+                            chosen = Some(command);
                         }
-                    });
-                });
-            });
-        let outside = ui.input(|i| {
-            let pressed = i.pointer.primary_pressed();
-            let inside = i
-                .pointer
-                .interact_pos()
-                .is_some_and(|p| area.response.rect.contains(p));
-            (pressed && !inside) || i.key_pressed(egui::Key::Escape)
+                    }
+                    MenuLine::OpenWith => {
+                        ui.menu_button(t("file.open_with"), |ui| match &apps {
+                            None => {
+                                ui.add_enabled(
+                                    false,
+                                    egui::Button::new(t("file.open_with.loading")),
+                                );
+                            }
+                            Some(list) if list.is_empty() => {
+                                ui.add_enabled(false, egui::Button::new(t("file.open_with.none")));
+                            }
+                            Some(list) => {
+                                for app in list {
+                                    if ui.button(&app.name).clicked() {
+                                        program = Some(app.id.clone());
+                                        ui.close();
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+            }
         });
         if let Some(command) = chosen {
             out.push(PaneEvent::Command(command));
         }
-        if chosen.is_some() || outside {
+        let picked = program.is_some();
+        if let Some(app) = program {
+            out.push(PaneEvent::OpenWith { app, paths });
+        }
+        if chosen.is_some() || picked || !open {
             self.menu = None;
         }
     }
@@ -1119,14 +1291,56 @@ mod tests {
         let pane = Pane::new(PathBuf::from("/"), Arc::new(|| {}));
         // Nothing selected: what makes something new.
         let empty = pane.menu_items();
-        assert!(empty.contains(&Some("file.newFolder")));
-        assert!(!empty.contains(&Some("file.trash")));
+        assert!(empty.contains(&MenuLine::Command("file.newFolder")));
+        assert!(!empty.contains(&MenuLine::Command("file.trash")));
+        assert!(!empty.contains(&MenuLine::OpenWith));
         // Every offered command is one the pane knows.
-        for command in empty.iter().flatten() {
-            assert!(pane.enabled(command).is_some(), "{command}");
+        let commands = |lines: &[MenuLine]| -> Vec<&'static str> {
+            lines
+                .iter()
+                .filter_map(|l| match l {
+                    MenuLine::Command(c) => Some(*c),
+                    _ => None,
+                })
+                .collect()
+        };
+        for command in commands(&empty) {
+            assert!(
+                pane.enabled(command).is_some()
+                    || pane.checked(command).is_some()
+                    || command == "view.refresh",
+                "{command}"
+            );
         }
         assert!(!pane.summary().temporary);
         let tmp = Pane::new(PathBuf::from("/tmp/x"), Arc::new(|| {}));
         assert!(tmp.summary().temporary);
+    }
+
+    #[test]
+    fn paste_in_the_menu_follows_the_clipboard() {
+        let mut pane = Pane::new(PathBuf::from("/"), Arc::new(|| {}));
+        assert!(pane.menu_enabled("file.paste"));
+        pane.set_paste_available(false);
+        assert!(!pane.menu_enabled("file.paste"));
+        assert!(pane.menu_enabled("file.newFolder"));
+    }
+
+    #[test]
+    fn programs_arrive_only_for_the_files_the_menu_is_about() {
+        let mut pane = Pane::new(PathBuf::from("/"), Arc::new(|| {}));
+        let apps = vec![AppChoice {
+            id: "a.desktop".into(),
+            name: "A".into(),
+        }];
+        pane.menu = Some(ContextMenu {
+            pos: egui::pos2(0.0, 0.0),
+            paths: vec![PathBuf::from("/x")],
+            apps: None,
+        });
+        pane.set_open_with(&[PathBuf::from("/other")], apps.clone());
+        assert_eq!(pane.menu_apps_for_test(), None);
+        pane.set_open_with(&[PathBuf::from("/x")], apps.clone());
+        assert_eq!(pane.menu_apps_for_test(), Some(apps));
     }
 }

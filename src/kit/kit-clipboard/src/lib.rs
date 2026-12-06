@@ -10,9 +10,13 @@
 //!   [`Clipboard::read_files`] waits for another program, so it belongs on a task of its own
 //!   (it has a deadline).
 //!
+//! * Files can also be dragged to and from other programs ([`Clipboard::connect_window`]); Ark's
+//!   archives are recognized, but extracting them is left to the application.
+//!
 //! The interface does not show Wayland, so that the crate can later give way to the clipboard
 //! of winit 0.31.
 
+mod ark;
 mod formats;
 mod memory;
 mod uri;
@@ -21,8 +25,9 @@ mod wayland;
 use std::sync::Arc;
 use std::time::Duration;
 
-use raw_window_handle::RawDisplayHandle;
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 
+pub use ark::extract as extract_ark;
 pub use formats::{FileList, MAX_BYTES, MAX_FILES, Mode, ParseError};
 pub use uri::{from_uri, to_uri};
 
@@ -51,8 +56,26 @@ pub enum Error {
     Gone,
 }
 
-/// What happened outside of a call.
+/// What the program that drags offers to do with the files. The other actions of the protocol
+/// (asking, linking) are not carried out between programs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragAction {
+    Copy,
+    Move,
+}
+
+/// What was dropped on the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropContent {
+    /// Files of this machine.
+    Files(FileList),
+    /// Files in an archive, which Ark extracts when asked over D-Bus: the service and the object
+    /// path to ask (`org.kde.ark.DndExtract.extractSelectedFilesTo`).
+    Ark { service: String, path: String },
+}
+
+/// What happened outside of a call.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// Ctrl+V was pressed in the window. It is sent even when the clipboard holds no text, in
     /// which case the window system gives the application no paste event. A text clipboard
@@ -60,6 +83,18 @@ pub enum Event {
     PasteKey,
     /// Another program took the clipboard over from what [`Clipboard::offer`] put there.
     Lost,
+    /// Files from another program are dragged over the window (also sent when the position or
+    /// the action changes). The position is in the points of the window.
+    DragOver { x: f32, y: f32, action: DragAction },
+    /// The drag left the window without a drop.
+    DragLeave,
+    /// The drag ended with a drop: what was in it, read from the other program.
+    Dropped {
+        content: Result<DropContent, Error>,
+        action: DragAction,
+    },
+    /// A drag that [`Clipboard::start_drag`] began has ended, whatever the outcome.
+    DragEnded,
 }
 
 enum Backend {
@@ -89,8 +124,46 @@ impl Clipboard {
             return Err(Error::NotWayland);
         };
         // SAFETY: the caller guarantees that the display is alive until `shutdown`.
-        let wayland = unsafe { wayland::Wayland::new(handle.display.as_ptr(), wake)? };
+        let wayland = unsafe { wayland::Wayland::new(handle.display.as_ptr(), None, wake)? };
         Ok(Self(Arc::new(Backend::Wayland(wayland))))
+    }
+
+    /// Like [`Clipboard::connect`], and the window is known, so that files can be dragged to and
+    /// from other programs (`Event::DragOver`, [`Clipboard::start_drag`]).
+    ///
+    /// # Safety
+    /// As [`Clipboard::connect`]; the surface of `window` must live until `shutdown` as well.
+    pub unsafe fn connect_window(
+        display: RawDisplayHandle,
+        window: RawWindowHandle,
+        wake: Wake,
+    ) -> Result<Self, Error> {
+        let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (display, window) else {
+            return Err(Error::NotWayland);
+        };
+        // SAFETY: the caller guarantees that display and surface are alive until `shutdown`.
+        let wayland =
+            unsafe { wayland::Wayland::new(d.display.as_ptr(), Some(w.surface.as_ptr()), wake)? };
+        Ok(Self(Arc::new(Backend::Wayland(wayland))))
+    }
+
+    /// Hands the running drag with the primary button over to the window system, so that the
+    /// files can be dropped on other programs. Call it while the button is still down. The end
+    /// comes as `Event::DragEnded`.
+    pub fn start_drag(&self, list: FileList) -> Result<(), Error> {
+        match &*self.0 {
+            Backend::Memory(m) => m.start_drag(list),
+            Backend::Wayland(w) => w.start_drag(list),
+        }
+    }
+
+    /// Whether a drop on the window would be taken now. Files dragged over the window are
+    /// accepted at first; the application says no where it has no place for them, so that the
+    /// other program shows it.
+    pub fn accept_drop(&self, accept: bool) {
+        if let Backend::Wayland(w) = &*self.0 {
+            w.accept_drop(accept);
+        }
     }
 
     /// Puts files in the clipboard. Returns at once; other programs read them when they paste.
@@ -156,6 +229,21 @@ impl Clipboard {
     pub fn simulate_other_program(&self, formats: Vec<(String, Vec<u8>)>) {
         if let Backend::Memory(m) = &*self.0 {
             m.take_over(formats);
+        }
+    }
+
+    /// For tests of the in-process clipboard: another program drags over the window, or drops.
+    pub fn simulate_event(&self, event: Event) {
+        if let Backend::Memory(m) = &*self.0 {
+            m.push(event);
+        }
+    }
+
+    /// What `start_drag` handed over last, for tests of the in-process clipboard.
+    pub fn dragged(&self) -> Option<FileList> {
+        match &*self.0 {
+            Backend::Memory(m) => m.dragged(),
+            Backend::Wayland(_) => None,
         }
     }
 

@@ -177,6 +177,9 @@ impl PathBar {
             }
             for crumb in all.iter().skip(hidden) {
                 let button = ui.button(&crumb.label);
+                if !trash {
+                    drop_target(ui, &button, crumb);
+                }
                 if button.clicked() {
                     event = Some(PathBarEvent::Go(crumb.path.clone()));
                 }
@@ -386,6 +389,39 @@ impl PathBar {
 
 /// Whether the pointer is pressed on something that is not the field, so that clicking a
 /// candidate does not end the typing before the click is seen.
+/// While files are dragged, a crumb takes them into its folder.
+fn drop_target(ui: &Ui, button: &egui::Response, crumb: &Crumb) {
+    let ctx = ui.ctx();
+    if !kit_dnd::is_active(ctx) {
+        return;
+    }
+    let over = kit_dnd::pointer(ctx).is_some_and(|p| button.rect.contains(p));
+    if !over {
+        return;
+    }
+    let ok = kit_dnd::offer(
+        ctx,
+        kit_dnd::Offer {
+            folder: crumb.path.clone(),
+            label: crumb.label.clone(),
+            device: None,
+        },
+    );
+    let accent = if ok {
+        ui.visuals().selection.bg_fill
+    } else {
+        egui::Color32::from_rgb(0xd9, 0x53, 0x4f)
+    };
+    ui.painter()
+        .rect_filled(button.rect, 4.0, accent.gamma_multiply(0.35));
+    ui.painter().rect_stroke(
+        button.rect,
+        4.0,
+        egui::Stroke::new(1.5, accent),
+        egui::StrokeKind::Inside,
+    );
+}
+
 fn keep_focus(ui: &Ui) -> bool {
     ui.input(|i| i.pointer.any_down())
 }

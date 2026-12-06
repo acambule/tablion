@@ -5,6 +5,7 @@ mod desk;
 mod fileops;
 mod identity;
 mod jobs;
+mod openwith;
 mod pane;
 #[cfg(test)]
 mod tests;

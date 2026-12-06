@@ -148,6 +148,19 @@ fn request_of(action: &FileAction) -> (OperationRequest, Option<PathBuf>) {
             }),
             None,
         ),
+        FileAction::Transfer {
+            folder,
+            targets,
+            copy,
+        } => {
+            let (sources, dest_dir) = (operands(targets), RawPath::new(folder));
+            let operation = if *copy {
+                Operation::Copy { sources, dest_dir }
+            } else {
+                Operation::Move { sources, dest_dir }
+            };
+            (OperationRequest::new(operation), None)
+        }
         FileAction::Paste { folder, list } => {
             let sources = list.paths.iter().map(Operand::new).collect();
             let dest_dir = RawPath::new(folder);

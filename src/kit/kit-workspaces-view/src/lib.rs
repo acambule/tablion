@@ -10,11 +10,14 @@
 //! * Tabs shrink to fit; what still does not fit is reached from a menu at the end of the bar.
 //! * A tab can be dragged to a pane, to a place between tabs, and to a group in the bar; a group
 //!   can be dragged to another place in the bar. Escape cancels.
+//! * Files dragged over a tab or a group are dropped into its folder ([`ViewHost::tab_folder`]);
+//!   a tab or group that the pointer rests on comes to the front.
 //! * With a split, the pane that has the focus has a colored line on its tab bar and the other
 //!   panes are dimmed.
 
 mod bars;
 mod event;
+mod filedrop;
 mod layout;
 mod view;
 
@@ -24,6 +27,7 @@ pub use view::{Geometry, PaneGeo, ViewColors, ViewHost, WorkspacesView};
 /// Registers the texts of this crate with `kit-i18n`. Call it once at start-up.
 pub fn register_catalogs() {
     use kit_app::Language;
+    kit_dnd::register_catalogs();
     kit_app::kit_i18n::register(Language::En, EN).expect("built-in catalog is valid");
     kit_app::kit_i18n::register(Language::De, DE).expect("built-in catalog is valid");
 }

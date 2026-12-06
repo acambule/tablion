@@ -34,6 +34,19 @@ pub fn clean_path(path: &Path) -> PathBuf {
     out
 }
 
+/// The number of the device a path is on, or `None` if it cannot be read. With `follow`, a
+/// link is followed (the device of the folder it leads to), else it is the link itself.
+/// Reads the file system: not for the window thread.
+pub fn device(path: &Path, follow: bool) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = if follow {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    meta.ok().map(|m| m.dev())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

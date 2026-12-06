@@ -12,6 +12,7 @@ struct State {
     formats: Vec<(String, Vec<u8>)>,
     own: Option<FileList>,
     events: Vec<Event>,
+    dragged: Option<FileList>,
 }
 
 #[derive(Default)]
@@ -67,6 +68,18 @@ impl Memory {
                 s.events.push(Event::Lost);
             }
         });
+    }
+
+    pub fn push(&self, event: Event) {
+        self.with(|s| s.events.push(event));
+    }
+
+    pub fn start_drag(&self, list: FileList) -> Result<(), Error> {
+        self.with(|s| s.dragged = Some(list)).ok_or(Error::Gone)
+    }
+
+    pub fn dragged(&self) -> Option<FileList> {
+        self.with(|s| s.dragged.clone()).flatten()
     }
 
     pub fn paste_key(&self) {

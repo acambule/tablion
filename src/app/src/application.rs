@@ -16,8 +16,10 @@ use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
 use tablion_core::{Loaded, Store};
 
 use crate::desk::{Desk, Effect};
-use crate::fileops::{ClipAction, FileAction};
+use crate::fileops::{ClipAction, FileAction, Target};
 use crate::jobs::{Jobs, Notice};
+use crate::openwith::{AppChoice, OpenWith};
+use kit_dnd::{Action as DndAction, Drop};
 
 const COMMANDS: &[CommandDef] = &[
     CommandDef::new("nav.back", "view"),
@@ -46,6 +48,9 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("view.columnOriginal", "view").toggle(),
     CommandDef::new("view.columnDeleted", "view").toggle(),
     CommandDef::new("view.reset", "view"),
+    CommandDef::new("file.open", "files"),
+    CommandDef::new("file.openTab", "files"),
+    CommandDef::new("file.copyPath", "files"),
     CommandDef::new("file.rename", "files"),
     CommandDef::new("file.trash", "files"),
     CommandDef::new("file.delete", "files"),
@@ -104,6 +109,9 @@ const PANE_COMMANDS: &[&str] = &[
     "view.columnOriginal",
     "view.columnDeleted",
     "view.reset",
+    "file.open",
+    "file.openTab",
+    "file.copyPath",
     "file.rename",
     "file.trash",
     "file.delete",
@@ -131,6 +139,7 @@ const KEYS: &str = r#"[
   { "key": "ctrl+v",    "command": "file.paste",     "when": "filesFocus" },
   { "key": "ctrl+d",    "command": "file.duplicate", "when": "filesFocus" },
   { "key": "ctrl+shift+n", "command": "file.newFolder" },
+  { "key": "ctrl+shift+c", "command": "file.copyPath", "when": "filesFocus" },
   { "key": "ctrl+n",    "command": "file.newFile",   "when": "filesFocus" },
   { "key": "f5",        "command": "view.refresh" },
   { "key": "ctrl+h",    "command": "view.hidden" },
@@ -173,6 +182,19 @@ pub enum Report {
         folder: PathBuf,
         result: Result<Option<FileList>, kit_clipboard::Error>,
     },
+    /// Ark has extracted the files that were dropped.
+    Extracted,
+    /// Entries were dropped with no key held; whether they are moved or copied is now known.
+    DropSettled {
+        folder: PathBuf,
+        targets: Vec<Target>,
+        copy: bool,
+    },
+    /// The programs that open the files of a context menu.
+    OpenWith {
+        paths: Vec<PathBuf>,
+        apps: Vec<AppChoice>,
+    },
 }
 
 /// How long a paste waits for the program that holds the clipboard.
@@ -204,6 +226,10 @@ pub struct Tablion {
     /// Why the clipboard of the window system is not used, told to the user once.
     clip_problem: Option<String>,
     last_paste: Option<Instant>,
+    /// The programs of the desktop that open files.
+    open_with: OpenWith,
+    /// What the other program was last told about a drop at the pointer.
+    drop_accepted: Option<bool>,
     /// The trash folders to list instead of searching the system.
     #[cfg(test)]
     trashes_for_test: Option<Vec<PathBuf>>,
@@ -239,10 +265,27 @@ impl Default for Tablion {
             clipboard: None,
             clip_problem: None,
             last_paste: None,
+            open_with: OpenWith::default(),
+            drop_accepted: None,
             #[cfg(test)]
             trashes_for_test: None,
         }
     }
+}
+
+/// Whether all of the entries are on the device of the folder, so that moving them is a rename.
+/// What cannot be read counts as another device: copying is the safe answer.
+fn same_device(folder: &std::path::Path, targets: &[Target]) -> bool {
+    let Some(wanted) = kit_fs::device(folder, true) else {
+        return false;
+    };
+    targets.iter().all(|t| {
+        let device = t
+            .ident
+            .map(|(d, _)| d)
+            .or_else(|| kit_fs::device(&t.path, false));
+        device == Some(wanted)
+    })
 }
 
 impl Tablion {
@@ -296,14 +339,16 @@ impl Tablion {
     /// Connects the clipboard to the Wayland connection of the window. Without one, files can
     /// still be copied and pasted inside Tablion, and the user is told why not further.
     fn connect_clipboard(&mut self, cc: &eframe::CreationContext<'_>) {
-        use raw_window_handle::HasDisplayHandle;
+        use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
         let ctx = cc.egui_ctx.clone();
         let wake: kit_clipboard::Wake = Arc::new(move || ctx.request_repaint());
-        let connected = match cc.display_handle() {
-            // SAFETY: the display belongs to the window, which lives until the program ends;
-            // `exit` shuts the clipboard down before that.
-            Ok(handle) => unsafe { Clipboard::connect(handle.as_raw(), wake) },
-            Err(e) => Err(kit_clipboard::Error::Connect(e.to_string())),
+        let connected = match (cc.display_handle(), cc.window_handle()) {
+            // SAFETY: the display and the surface belong to the window, which lives until the
+            // program ends; `exit` shuts the clipboard down before that.
+            (Ok(display), Ok(window)) => unsafe {
+                Clipboard::connect_window(display.as_raw(), window.as_raw(), wake)
+            },
+            (Err(e), _) | (_, Err(e)) => Err(kit_clipboard::Error::Connect(e.to_string())),
         };
         match connected {
             Ok(clipboard) => self.clipboard = Some(clipboard),
@@ -423,6 +468,63 @@ impl Tablion {
         self.desk.as_ref().and_then(Desk::folder)
     }
 
+    /// Uses these programs for "Open with" instead of the ones of the system (tests).
+    #[cfg(test)]
+    pub fn with_open_with(mut self, open_with: OpenWith) -> Self {
+        self.open_with = open_with;
+        self
+    }
+
+    /// Opens the context menu of the focused pane, as a right click would.
+    #[cfg(test)]
+    pub fn open_menu_for_test(&mut self) {
+        let mut effects = Vec::new();
+        if let Some(desk) = self.desk.as_mut() {
+            desk.open_menu_for_test(&mut effects);
+        }
+        for effect in effects {
+            if let Effect::OpenWithList(paths) = effect {
+                self.list_open_with(paths);
+            }
+        }
+    }
+
+    /// Carries out a drop of files from another program on a folder.
+    #[cfg(test)]
+    pub fn drop_from_outside_for_test(
+        &mut self,
+        content: kit_clipboard::DropContent,
+        action: kit_clipboard::DragAction,
+        folder: PathBuf,
+        ctx: &egui::Context,
+    ) -> Option<String> {
+        self.jobs(ctx);
+        let offer = kit_dnd::Offer {
+            folder,
+            label: String::new(),
+            device: None,
+        };
+        self.dropped_from_outside(Ok(content), action, Some((offer, true)))
+    }
+
+    /// The drag leaves the window.
+    #[cfg(test)]
+    pub fn drag_out_for_test(&mut self, payload: kit_dnd::Payload) -> Option<String> {
+        self.drag_out(payload)
+    }
+
+    /// Carries out a drop as the desk reports it.
+    #[cfg(test)]
+    pub fn drop_for_test(&mut self, drop: kit_dnd::Drop, ctx: &egui::Context) {
+        self.jobs(ctx);
+        self.dropped(drop);
+    }
+
+    #[cfg(test)]
+    pub fn menu_apps_for_test(&self) -> Option<Vec<AppChoice>> {
+        self.desk.as_ref().and_then(Desk::menu_apps_for_test)
+    }
+
     #[cfg(test)]
     pub fn enabled_for_test(&self, command: &str) -> bool {
         Application::enabled(self, command).unwrap_or(true)
@@ -451,6 +553,137 @@ impl Tablion {
                 FsError::System(path, text) => Stop::failed(format!("{}: {text}", path.display())),
                 other => Stop::failed(format!("{other:?}")),
             })
+        });
+    }
+
+    /// Entries were dropped on a folder. Without a key held and without knowing the device of the
+    /// folder, a task finds out whether the entries are on it (moved) or elsewhere (copied).
+    fn dropped(&mut self, drop: kit_dnd::Drop) {
+        let Drop {
+            items,
+            folder,
+            action,
+        } = drop;
+        let targets: Vec<Target> = items
+            .into_iter()
+            .map(|i| Target {
+                name: i
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: i.path,
+                ident: i.ident,
+                is_dir: i.is_dir,
+            })
+            .collect();
+        match action {
+            DndAction::Link => self.request(FileAction::Link { folder, targets }),
+            DndAction::Copy => self.request(FileAction::Transfer {
+                folder,
+                targets,
+                copy: true,
+            }),
+            DndAction::Move => self.request(FileAction::Transfer {
+                folder,
+                targets,
+                copy: false,
+            }),
+            DndAction::Auto => {
+                self.tasks.spawn(Spec::lane("drop"), move |job| {
+                    let copy = !same_device(&folder, &targets);
+                    job.send(Report::DropSettled {
+                        folder,
+                        targets,
+                        copy,
+                    });
+                    Ok(())
+                });
+            }
+        }
+    }
+
+    /// Files from another program were dropped on the window. They go into the folder under the
+    /// pointer when the drop was over one; the drag says whether to copy or move.
+    fn dropped_from_outside(
+        &mut self,
+        content: Result<kit_clipboard::DropContent, kit_clipboard::Error>,
+        action: kit_clipboard::DragAction,
+        target: Option<(kit_dnd::Offer, bool)>,
+    ) -> Option<String> {
+        let (offer, true) = target? else {
+            return None;
+        };
+        let folder = offer.folder;
+        match content {
+            Ok(kit_clipboard::DropContent::Files(list)) => {
+                let targets = list
+                    .paths
+                    .into_iter()
+                    .map(|path| Target {
+                        name: path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        path,
+                        ident: None,
+                        is_dir: false,
+                    })
+                    .collect();
+                self.request(FileAction::Transfer {
+                    folder,
+                    targets,
+                    copy: action == kit_clipboard::DragAction::Copy,
+                });
+            }
+            Ok(kit_clipboard::DropContent::Ark { service, path }) => {
+                self.tasks.spawn(Spec::lane("ark"), move |job| {
+                    kit_clipboard::extract_ark(&service, &path, &folder)
+                        .map_err(|e| Stop::failed(clip_error_text(&e)))?;
+                    job.send(Report::Extracted);
+                    Ok(())
+                });
+                return Some(t("dnd.ark.extracting").to_owned());
+            }
+            Err(e) => return Some(tf("dnd.drop_error", &[("reason", &clip_error_text(&e))])),
+        }
+        None
+    }
+
+    /// Our drag has left the window: the window system carries it on to other programs.
+    fn drag_out(&mut self, payload: kit_dnd::Payload) -> Option<String> {
+        let clipboard = self.clipboard.as_ref()?;
+        let list = FileList {
+            mode: Mode::Copy,
+            paths: payload.items.into_iter().map(|i| i.path).collect(),
+        };
+        clipboard
+            .start_drag(list)
+            .err()
+            .map(|e| tf("dnd.drag_error", &[("reason", &clip_error_text(&e))]))
+    }
+
+    fn request(&mut self, action: FileAction) {
+        if let Some(ctx) = self.window.get().cloned() {
+            self.jobs(&ctx).request(action);
+        }
+    }
+
+    /// Looks up the programs that open the first of these files, on a task, and reports them.
+    fn list_open_with(&self, paths: Vec<PathBuf>) {
+        let open_with = self.open_with.clone();
+        self.tasks.spawn(Spec::lane("open-with"), move |job| {
+            let apps = paths.first().map(|p| open_with.list(p)).unwrap_or_default();
+            job.send(Report::OpenWith { paths, apps });
+            Ok(())
+        });
+    }
+
+    /// Starts a program of the desktop with the files, on a task.
+    fn launch_with(&self, app: String, paths: Vec<PathBuf>) {
+        let open_with = self.open_with.clone();
+        self.tasks.spawn(Spec::lane("open"), move |_| {
+            open_with.launch(&app, &paths).map_err(Stop::failed)
         });
     }
 
@@ -489,6 +722,14 @@ impl Tablion {
                 Effect::Clip(ClipAction::Copy(paths)) => self.clip_put(Mode::Copy, paths, cx),
                 Effect::Clip(ClipAction::Cut(paths)) => self.clip_put(Mode::Cut, paths, cx),
                 Effect::Clip(ClipAction::Paste(folder)) => self.clip_paste(folder),
+                Effect::Drop(drop) => self.dropped(drop),
+                Effect::DragOut(payload) => {
+                    if let Some(text) = self.drag_out(payload) {
+                        cx.message(text);
+                    }
+                }
+                Effect::OpenWithList(paths) => self.list_open_with(paths),
+                Effect::OpenWith { app, paths } => self.launch_with(app, paths),
             }
         }
     }
@@ -562,6 +803,10 @@ impl Application for Tablion {
                     MenuItem::Command("file.newFolder"),
                     MenuItem::Command("file.newFile"),
                     MenuItem::Separator,
+                    MenuItem::Command("file.open"),
+                    MenuItem::Command("file.openTab"),
+                    MenuItem::Command("file.copyPath"),
+                    MenuItem::Separator,
                     MenuItem::Command("file.rename"),
                     MenuItem::Command("file.duplicate"),
                     MenuItem::Command("file.link"),
@@ -615,6 +860,10 @@ impl Application for Tablion {
     }
 
     fn center_ui(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
+        let paste = self.clipboard.as_ref().is_some_and(Clipboard::has_files);
+        if let Some(desk) = self.desk.as_mut() {
+            desk.set_paste_available(paste);
+        }
         let effects = self.desk(&ui.ctx().clone()).show(ui);
         self.handle(effects, cx);
     }
@@ -808,7 +1057,34 @@ impl Application for Tablion {
                         desk.set_dimmed(std::collections::HashSet::new());
                     }
                 }
+                kit_clipboard::Event::DragOver { x, y, action } => {
+                    let action = match action {
+                        kit_clipboard::DragAction::Copy => DndAction::Copy,
+                        kit_clipboard::DragAction::Move => DndAction::Move,
+                    };
+                    kit_dnd::set_external(ctx, egui::pos2(x, y), action);
+                }
+                kit_clipboard::Event::DragLeave => {
+                    kit_dnd::end_external(ctx);
+                    self.drop_accepted = None;
+                }
+                kit_clipboard::Event::Dropped { content, action } => {
+                    self.drop_accepted = None;
+                    let target = kit_dnd::end_external(ctx);
+                    if let Some(text) = self.dropped_from_outside(content, action, target) {
+                        cx.message(text);
+                    }
+                }
+                kit_clipboard::Event::DragEnded => {}
             }
+        }
+        // The other program shows whether a drop here would be taken.
+        let accepted = kit_dnd::external_accepted(ctx);
+        if let (Some(now), Some(clipboard)) = (accepted, &self.clipboard)
+            && self.drop_accepted != Some(now)
+        {
+            self.drop_accepted = Some(now);
+            clipboard.accept_drop(now);
         }
         let notices = self.jobs(ctx).poll();
         for notice in notices {
@@ -860,6 +1136,31 @@ impl Application for Tablion {
                     Ok(None) => cx.message(t("clip.nothing").to_owned()),
                     Err(e) => cx.message(tf("clip.error", &[("reason", &clip_error_text(&e))])),
                 },
+                Event::Message {
+                    message:
+                        Report::DropSettled {
+                            folder,
+                            targets,
+                            copy,
+                        },
+                    ..
+                } => self.request(FileAction::Transfer {
+                    folder,
+                    targets,
+                    copy,
+                }),
+                Event::Message {
+                    message: Report::Extracted,
+                    ..
+                } => cx.message(t("dnd.ark.done").to_owned()),
+                Event::Message {
+                    message: Report::OpenWith { paths, apps },
+                    ..
+                } => {
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.set_open_with(&paths, &apps);
+                    }
+                }
                 Event::Progress { .. } => {}
             }
         }

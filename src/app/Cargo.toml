@@ -28,6 +28,8 @@ kit-fileview = { path = "../kit/kit-fileview" }
 kit-fileops = { path = "../kit/kit-fileops" }
 kit-fs = { path = "../kit/kit-fs" }
 kit-clipboard = { path = "../kit/kit-clipboard" }
+kit-xdg = { path = "../kit/kit-xdg" }
+kit-dnd = { path = "../kit/kit-dnd" }
 raw-window-handle = "0.6"
 kit-pathbar = { path = "../kit/kit-pathbar" }
 kit-icons = { path = "../kit/kit-icons" }

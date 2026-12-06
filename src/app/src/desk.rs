@@ -51,6 +51,14 @@ pub enum Effect {
     File(FileAction),
     /// Something for the clipboard.
     Clip(ClipAction),
+    /// Entries were dropped on a folder (see `kit-dnd`).
+    Drop(kit_dnd::Drop),
+    /// Entries are dragged out of the window, to other programs.
+    DragOut(kit_dnd::Payload),
+    /// Find the programs that open these files and report them back (`Desk::set_open_with`).
+    OpenWithList(Vec<PathBuf>),
+    /// Open these files with the program of this desktop file ID.
+    OpenWith { app: String, paths: Vec<PathBuf> },
     /// Write the saved state in the background.
     Write { store: Store, json: String },
 }
@@ -131,6 +139,14 @@ impl ViewHost<TabState> for Host<'_> {
             return t("tab.trash").to_owned();
         }
         folder_title(&tab.data.folder)
+    }
+
+    fn tab_folder(&self, tab: &Tab<TabState>) -> Option<(PathBuf, String)> {
+        let folder = &tab.data.folder;
+        if kit_fs::trash::is_location(folder) {
+            return None;
+        }
+        Some((folder.clone(), folder_title(folder)))
     }
 
     fn tab_tooltip(&self, tab: &Tab<TabState>) -> Option<String> {
@@ -382,6 +398,9 @@ impl Desk {
         };
         let events = self.view.show(ui, &self.groups, &mut host, &colors);
         let reports = host.reports;
+        // After everything is drawn: the hint at the pointer, and what was dropped where.
+        effects.extend(kit_dnd::leaving(ui.ctx()).map(Effect::DragOut));
+        effects.extend(kit_dnd::end_frame(ui.ctx()).map(Effect::Drop));
         for (tab, report) in reports {
             self.report(tab, report, &mut effects);
         }
@@ -440,6 +459,22 @@ impl Desk {
             PaneEvent::NewTab(path) => self.open_next_to(tab, path),
             PaneEvent::File(action) => effects.push(Effect::File(action)),
             PaneEvent::Clip(action) => effects.push(Effect::Clip(action)),
+            PaneEvent::OpenWithList(paths) => effects.push(Effect::OpenWithList(paths)),
+            PaneEvent::OpenWith { app, paths } => effects.push(Effect::OpenWith { app, paths }),
+        }
+    }
+
+    /// The programs for the files of an open context menu have been found.
+    pub fn set_open_with(&mut self, paths: &[PathBuf], apps: &[crate::openwith::AppChoice]) {
+        for pane in self.live.values_mut() {
+            pane.set_open_with(paths, apps.to_vec());
+        }
+    }
+
+    /// Whether the clipboard holds files (for "Paste" in the context menus).
+    pub fn set_paste_available(&mut self, available: bool) {
+        for pane in self.live.values_mut() {
+            pane.set_paste_available(available);
         }
     }
 
@@ -454,6 +489,26 @@ impl Desk {
             pane.begin_rename(path.to_owned());
             pane.focus();
         }
+    }
+
+    #[cfg(test)]
+    pub fn open_menu_for_test(&mut self, effects: &mut Vec<Effect>) {
+        let mut events = Vec::new();
+        let tab = self.focused_mut().map(|(id, pane)| {
+            pane.open_menu_for_test(&mut events);
+            id
+        });
+        if let Some(tab) = tab {
+            for event in events {
+                self.report(tab, event, effects);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn menu_apps_for_test(&self) -> Option<Vec<crate::openwith::AppChoice>> {
+        let id = self.groups.focused_tab()?.id;
+        self.live.get(&id)?.menu_apps_for_test()
     }
 
     #[cfg(test)]

@@ -948,3 +948,12 @@ fn the_trash_location_is_read_again_when_something_is_trashed_or_removed() {
         "the change of `files` is reported for the location"
     );
 }
+
+#[test]
+fn the_device_of_a_path_is_known_for_what_exists() {
+    let t = Temp::new();
+    let file = t.file("a");
+    let dir = crate::device(&t.0, true).expect("a folder has a device");
+    assert_eq!(crate::device(&file, false), Some(dir));
+    assert_eq!(crate::device(&t.0.join("missing"), false), None);
+}

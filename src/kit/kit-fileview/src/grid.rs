@@ -198,6 +198,10 @@ pub struct GridState {
     pending_rename: Option<PathBuf>,
     /// Renaming in the list is off where entries have no names of their own to change (the trash).
     rename_allowed: bool,
+    /// Entries can be dragged out of the list and dropped on it.
+    dnd_allowed: bool,
+    /// How far to scroll with the next frame because entries are dragged to the edge.
+    drag_scroll: f32,
     /// Entries that are shown faded: cut, and not yet pasted.
     dimmed: HashSet<PathBuf>,
     last_click: Option<(EntryId, f64)>,
@@ -224,6 +228,8 @@ impl Default for GridState {
             rename: None,
             pending_rename: None,
             rename_allowed: true,
+            dnd_allowed: true,
+            drag_scroll: 0.0,
             dimmed: HashSet::new(),
             last_click: None,
         }
@@ -268,6 +274,11 @@ impl GridState {
             GridMode::Icons => self.last_offset.y,
             GridMode::Compact => self.last_offset.x,
         }
+    }
+
+    /// Allows dragging entries out of the list and dropping them on it (the default), or not.
+    pub fn set_dnd_allowed(&mut self, allowed: bool) {
+        self.dnd_allowed = allowed;
     }
 
     /// Allows renaming in the list (the default), or not.
@@ -383,6 +394,15 @@ impl GridState {
                 None if tree.busy() => self.pending_select = Some(wanted),
                 None => {}
             }
+        }
+        let step = std::mem::take(&mut self.drag_scroll);
+        if step != 0.0 {
+            let mut wanted = self.last_offset;
+            match self.mode {
+                GridMode::Icons => wanted.y = (wanted.y + step).max(0.0),
+                GridMode::Compact => wanted.x = (wanted.x + step).max(0.0),
+            }
+            scroll = scroll.scroll_offset(wanted);
         }
         if std::mem::take(&mut self.scroll_top) {
             scroll = scroll.scroll_offset(vec2(0.0, 0.0));
@@ -514,6 +534,7 @@ impl GridState {
         }
 
         self.pointer(ui, &response, &rows, &mut events);
+        self.drop_target(ui, &rows, tree.root());
         if self.focused {
             self.keys(ui, &rows, &mut events);
         }
@@ -521,6 +542,7 @@ impl GridState {
         if response.hovered()
             && self.band.is_none()
             && !response.dragged()
+            && !kit_dnd::is_active(ui.ctx())
             && let Some(p) = ui
                 .input(|i| i.pointer.hover_pos())
                 .filter(|p| view.contains(*p))
@@ -647,7 +669,8 @@ impl GridState {
     ) {
         let mods = mods_of(ui.input(|i| i.modifiers));
         let pointer = ui.input(|i| i.pointer.interact_pos());
-        let inside = |p: egui::Pos2| self.last_view.contains(p);
+        let view = self.last_view;
+        let inside = move |p: egui::Pos2| view.contains(p);
         let hit = |this: &Self, p: egui::Pos2| {
             this.layout
                 .index_at(this.content(p))
@@ -658,6 +681,9 @@ impl GridState {
         if response.drag_started()
             && let Some(p) = pointer.filter(|p| inside(*p))
         {
+            if hit(self, p).is_some() && self.dnd_allowed && self.rename.is_none() {
+                self.begin_drag(ui, rows, p);
+            }
             // A press beside the tiles starts a rubber band.
             if hit(self, p).is_none() && !rows.is_empty() {
                 self.band = Some(Band {
@@ -741,6 +767,49 @@ impl GridState {
             }
             events.push(TableEvent::Context(p));
         }
+    }
+
+    /// A drag of entries starts on the tile under `p`: the entry joins the selection if it is
+    /// not in it, and the selection is dragged.
+    fn begin_drag(&mut self, ui: &Ui, rows: &[&Row], p: egui::Pos2) {
+        let Some(row) = self
+            .layout
+            .index_at(self.content(p))
+            .and_then(|i| rows.get(i))
+        else {
+            return;
+        };
+        if !self.selection.contains(row.id) {
+            let ids: Vec<EntryId> = rows.iter().map(|r| r.id).collect();
+            self.selection.click(&ids, row.id, Mods::default());
+        }
+        crate::dragdrop::begin(
+            ui.ctx(),
+            rows.iter()
+                .copied()
+                .filter(|r| self.selection.contains(r.id)),
+        );
+    }
+
+    /// While entries are dragged: offers the folder under the pointer, marks it, and scrolls
+    /// when the pointer is at the edge.
+    fn drop_target(&mut self, ui: &Ui, rows: &[&Row], root: &std::path::Path) {
+        if !self.dnd_allowed || !kit_dnd::is_active(ui.ctx()) {
+            return;
+        }
+        let Some(p) = kit_dnd::pointer(ui.ctx()).filter(|p| self.last_view.contains(*p)) else {
+            return;
+        };
+        let index = self.layout.index_at(self.content(p));
+        let over = crate::dragdrop::offer(ui.ctx(), index.and_then(|i| rows.get(i).copied()), root);
+        let rect = index.filter(|_| over.on_row).map(|i| {
+            self.layout
+                .rect(i)
+                .translate(self.last_view.min.to_vec2() - self.last_offset)
+        });
+        crate::dragdrop::mark(ui, self.last_view, rect, over.ok);
+        self.drag_scroll =
+            crate::dragdrop::edge_scroll(ui, self.last_view, self.mode == GridMode::Icons);
     }
 
     fn paint_band(&self, ui: &Ui) {

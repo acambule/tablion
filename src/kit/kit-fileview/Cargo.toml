@@ -1,11 +1,12 @@
 [package]
 name = "kit-fileview"
-version = "0.12.0"
+version = "0.13.0"
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 kit-app = { path = "../kit-app" }
+kit-dnd = { path = "../kit-dnd" }
 kit-fs = { path = "../kit-fs" }
 kit-fileops = { path = "../kit-fileops" }
 kit-icons = { path = "../kit-icons" }
