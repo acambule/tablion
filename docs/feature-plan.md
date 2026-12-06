@@ -128,7 +128,7 @@ Der Workspace liegt in `src/`. Alle Pfade in diesen Dokumenten, die mit `app/`, 
 - Datei öffnen mit Standardprogramm.
 - Beobachtung per inotify in `kit-fs` (Architektur, Abschnitt Beobachtung). Vor der Aufnahme der Abhängigkeit (`inotify`, sonst `notify`) `cargo deny check licenses bans sources` ausführen. Der Sekundentakt der Seitenleiste entfällt dann für beobachtbare Ordner.
 
-**Stand (06.12.2026):** `kit-fs` 0.2 (asynchron, Momentaufnahmen, `EntryId`, Lane je Einhängepunkt), `kit-fileops` 0.1 (nur die Operationen der IDE-Seitenleiste, wird in Phase 4 zur Engine) und `kit-fileview` 0.2 (Baum der Seitenleiste auf dem neuen Kern) stehen. Offen: Tabellenansicht, Pathbar, Beobachtung, Schriften-Rückfall, Öffnen, Prüfung mit einem echten hängenden Laufwerk.
+**Stand (06.12.2026):** `kit-fs` 0.3 (asynchron, Momentaufnahmen, `EntryId`, Lane je Einhängepunkt, Sortierung nach Spalte, versteckte Dateien, gecachte Zeilen), `kit-fileops` 0.1 (nur die Operationen der IDE-Seitenleiste, wird in Phase 4 zur Engine) und `kit-fileview` 0.3 stehen. Neu in `kit-fileview`: Tabellenansicht (`TableState`) mit Spalten Name, Größe, Typ, Geändert (ein-/ausblendbar, Breite ziehbar, Klick sortiert), Mehrfachauswahl nach `EntryId`, Gummiband, Tippsuche und Tastaturbedienung; getestet kopflos mit 100 000 Einträgen. Offen: Symbol- und Listenansicht, Zoom, Pathbar und Navigation, Beobachtung, Schriften-Rückfall, Öffnen mit Standardprogramm, Einbindung in die Tablion-Anwendung, Prüfung mit einem echten hängenden Laufwerk und die Sichtprüfung im laufenden Fenster.
 
 **Fertig, wenn** ein Ordner mit 100 000 Einträgen flüssig bleibt und ein hängendes Test-Laufwerk die Oberfläche nicht blockiert.
 

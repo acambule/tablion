@@ -39,14 +39,68 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Folders first, then everything else, each group sorted naturally by name.
-pub fn sort_entries(entries: &mut [Entry]) {
+/// What a listing is sorted by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SortKey {
+    #[default]
+    Name,
+    Size,
+    /// The extension, then the name.
+    Kind,
+    Modified,
+}
+
+/// How a listing is sorted. Folders always come first; `descending` turns each group around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Sort {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+impl Sort {
+    /// Clicking a column: the same key turns the order around, another key starts ascending.
+    pub fn toggled(self, key: SortKey) -> Self {
+        if self.key == key {
+            Self {
+                key,
+                descending: !self.descending,
+            }
+        } else {
+            Self {
+                key,
+                descending: false,
+            }
+        }
+    }
+}
+
+/// Folders first, then everything else, each group sorted as `sort` says. Equal entries keep the
+/// natural order of their names, so the result does not jump around.
+pub fn sort_entries_by(entries: &mut [Entry], sort: Sort) {
     entries.sort_by(|a, b| {
-        b.is_dir()
-            .cmp(&a.is_dir())
-            .then_with(|| natural_cmp(&a.label, &b.label))
-            .then_with(|| a.name.cmp(&b.name))
+        let by_name = || natural_cmp(&a.label, &b.label).then_with(|| a.name.cmp(&b.name));
+        let main = match sort.key {
+            SortKey::Name => by_name(),
+            SortKey::Size => a.size.cmp(&b.size).then_with(by_name),
+            SortKey::Kind => a
+                .extension()
+                .map(str::to_lowercase)
+                .cmp(&b.extension().map(str::to_lowercase))
+                .then_with(by_name),
+            SortKey::Modified => a.modified.cmp(&b.modified).then_with(by_name),
+        };
+        let main = if sort.descending {
+            main.reverse()
+        } else {
+            main
+        };
+        b.is_dir().cmp(&a.is_dir()).then(main)
     });
+}
+
+/// Folders first, then by name.
+pub fn sort_entries(entries: &mut [Entry]) {
+    sort_entries_by(entries, Sort::default());
 }
 
 fn fold(c: char) -> char {

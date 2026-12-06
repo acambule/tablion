@@ -395,3 +395,91 @@ fn a_hanging_reading_times_out_and_only_blocks_its_own_lane() {
     let (_, (entries, end)) = read_all(&mut fs, &t.0);
     assert_eq!((entries.len(), end), (30_000, End::Complete));
 }
+
+#[test]
+fn sorting_by_a_column_keeps_folders_first_and_turns_each_group_around() {
+    let t = Temp::new();
+    std::fs::write(t.0.join("big.txt"), "x".repeat(300)).unwrap();
+    std::fs::write(t.0.join("small.rs"), "x").unwrap();
+    std::fs::write(t.0.join("mid.md"), "x".repeat(20)).unwrap();
+    std::fs::write(t.0.join("noext"), "").unwrap();
+    std::fs::create_dir(t.0.join("zdir")).unwrap();
+    std::fs::create_dir(t.0.join("adir")).unwrap();
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    let names = |tree: &mut FolderTree, fs: &mut Fs| -> Vec<String> {
+        settle(tree, fs).into_iter().map(|r| r.label).collect()
+    };
+    assert_eq!(
+        names(&mut tree, &mut fs),
+        ["adir", "zdir", "big.txt", "mid.md", "noext", "small.rs"]
+    );
+    tree.set_sort(Sort {
+        key: SortKey::Size,
+        descending: false,
+    });
+    assert_eq!(
+        names(&mut tree, &mut fs),
+        ["adir", "zdir", "noext", "small.rs", "mid.md", "big.txt"]
+    );
+    tree.set_sort(tree.sort().toggled(SortKey::Size));
+    assert_eq!(
+        names(&mut tree, &mut fs),
+        ["zdir", "adir", "big.txt", "mid.md", "small.rs", "noext"]
+    );
+    tree.set_sort(Sort {
+        key: SortKey::Kind,
+        descending: false,
+    });
+    assert_eq!(
+        names(&mut tree, &mut fs),
+        ["adir", "zdir", "noext", "mid.md", "small.rs", "big.txt"]
+    );
+    // Clicking another column starts ascending again.
+    assert_eq!(
+        Sort {
+            key: SortKey::Size,
+            descending: true
+        }
+        .toggled(SortKey::Name),
+        Sort::default()
+    );
+}
+
+#[test]
+fn hidden_files_can_be_shown_and_hidden_without_reading_again() {
+    let t = Temp::new();
+    t.file(".env");
+    t.file("a.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    assert_eq!(settle(&mut tree, &mut fs).len(), 2);
+    tree.set_show_hidden(false);
+    assert!(!tree.busy());
+    let rows = tree.rows(&mut fs);
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].hidden);
+    tree.set_show_hidden(true);
+    assert_eq!(tree.rows(&mut fs).len(), 2);
+}
+
+#[test]
+fn rows_carry_what_the_columns_show_and_are_kept_until_something_changes() {
+    let t = Temp::new();
+    t.file("a.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(rows[0].size, Some(5));
+    assert!(rows[0].modified.is_some());
+    // Without a change the same rows come back; they are not made again.
+    let first = tree.rows_ref(&mut fs).as_ptr();
+    assert_eq!(tree.rows_ref(&mut fs).as_ptr(), first);
+    tree.set_show_hidden(false);
+    assert_eq!(tree.rows_ref(&mut fs).len(), 1);
+}
+
+#[test]
+fn extensions_leave_out_dot_files_and_empty_ends() {
+    assert_eq!(extension("a.tar.gz"), Some("gz"));
+    assert_eq!(extension(".env"), None);
+    assert_eq!(extension("noext"), None);
+    assert_eq!(extension("trailing."), None);
+}

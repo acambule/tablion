@@ -4,11 +4,12 @@
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use crate::entry::{Entry, EntryId, Kind, LoadError};
+use crate::entry::{Entry, EntryId, Kind, Link, LoadError};
 use crate::exclude::Excludes;
 use crate::service::{End, Fs, FsEvent, Generation};
-use crate::sort::sort_entries;
+use crate::sort::{Sort, sort_entries_by};
 
 /// While a big folder streams in, it is sorted again with every piece up to this many entries;
 /// beyond that once at the end.
@@ -44,6 +45,10 @@ pub struct Row {
     pub expanded: bool,
     /// Of the folder this row stands for (`Ready` for files).
     pub status: Status,
+    pub link: Link,
+    pub size: Option<u64>,
+    pub modified: Option<SystemTime>,
+    pub hidden: bool,
 }
 
 struct Folder {
@@ -62,6 +67,13 @@ pub struct FolderTree {
     expanded: BTreeSet<PathBuf>,
     folders: HashMap<PathBuf, Folder>,
     selected: Option<PathBuf>,
+    sort: Sort,
+    /// Names with a leading dot. A sidebar shows them, a file view usually does not.
+    show_hidden: bool,
+    /// The rows as last made; dropped with every change of what they depend on.
+    cache: Option<Vec<Row>>,
+    /// Counts the changes of the rows.
+    revision: u64,
 }
 
 impl FolderTree {
@@ -74,7 +86,27 @@ impl FolderTree {
             expanded: BTreeSet::new(),
             folders: HashMap::new(),
             selected: None,
+            sort: Sort::default(),
+            show_hidden: true,
+            cache: None,
+            revision: 0,
         }
+    }
+
+    fn invalidate(&mut self) {
+        self.cache = None;
+        self.revision += 1;
+    }
+
+    /// Changes whenever the rows may be different. A view compares it with the last one it saw
+    /// to know when to look at the rows again.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The rows as last made by [`FolderTree::rows_ref`], without making them.
+    pub fn rows_cached(&self) -> &[Row] {
+        self.cache.as_deref().unwrap_or_default()
     }
 
     pub fn root(&self) -> &Path {
@@ -97,26 +129,59 @@ impl FolderTree {
         self.selected = path;
     }
 
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// Sorts every folder again.
+    pub fn set_sort(&mut self, sort: Sort) {
+        if sort != self.sort {
+            self.sort = sort;
+            for folder in self.folders.values_mut() {
+                sort_entries_by(&mut folder.entries, sort);
+            }
+            self.invalidate();
+        }
+    }
+
+    pub fn show_hidden(&self) -> bool {
+        self.show_hidden
+    }
+
+    /// Shows or hides the names with a leading dot. Nothing is read again.
+    pub fn set_show_hidden(&mut self, show: bool) {
+        if show != self.show_hidden {
+            self.show_hidden = show;
+            self.invalidate();
+        }
+    }
+
     pub fn is_expanded(&self, path: &Path) -> bool {
         self.expanded.contains(path)
     }
 
     pub fn expand(&mut self, path: &Path) {
-        self.expanded.insert(path.to_owned());
+        if self.expanded.insert(path.to_owned()) {
+            self.invalidate();
+        }
     }
 
     pub fn collapse(&mut self, path: &Path) {
-        self.expanded.remove(path);
+        if self.expanded.remove(path) {
+            self.invalidate();
+        }
     }
 
     pub fn toggle(&mut self, path: &Path) {
         if !self.expanded.remove(path) {
             self.expanded.insert(path.to_owned());
         }
+        self.invalidate();
     }
 
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
+        self.invalidate();
     }
 
     /// Changes hidden names and the compact display. `true` if something changed. Hidden names
@@ -127,6 +192,7 @@ impl FolderTree {
         }
         self.excludes = excludes;
         self.compact = compact;
+        self.invalidate();
         true
     }
 
@@ -167,14 +233,23 @@ impl FolderTree {
     /// All visible rows from top to bottom. Starts reading the folders that are needed; they
     /// show up as `Status::Loading` until the answer is applied.
     pub fn rows(&mut self, fs: &mut Fs) -> Vec<Row> {
-        let mut out = Vec::new();
-        let root = self.root.clone();
-        self.push_children(fs, &root, 0, &mut out);
-        out
+        self.rows_ref(fs).to_vec()
+    }
+
+    /// Like [`FolderTree::rows`], without a copy: the rows are made once and kept until
+    /// something they depend on changes. Meant for views that draw only what is visible.
+    pub fn rows_ref(&mut self, fs: &mut Fs) -> &[Row] {
+        if self.cache.is_none() {
+            let mut out = Vec::new();
+            let root = self.root.clone();
+            self.push_children(fs, &root, 0, &mut out);
+            self.cache = Some(out);
+        }
+        self.cache.as_deref().unwrap_or_default()
     }
 
     fn visible(&self, entry: &Entry) -> bool {
-        !self.excludes.matches(&entry.label)
+        (self.show_hidden || !entry.hidden) && !self.excludes.matches(&entry.label)
     }
 
     fn push_children(&mut self, fs: &mut Fs, dir: &Path, depth: usize, out: &mut Vec<Row>) {
@@ -183,11 +258,11 @@ impl FolderTree {
         let Some(folder) = self.folders.remove(dir) else {
             return;
         };
-        let excludes = self.excludes.clone();
+        let (excludes, show_hidden) = (self.excludes.clone(), self.show_hidden);
         for e in folder
             .entries
             .iter()
-            .filter(|e| !excludes.matches(&e.label))
+            .filter(|e| (show_hidden || !e.hidden) && !excludes.matches(&e.label))
         {
             let path = dir.join(&e.name);
             if e.kind != Kind::Dir {
@@ -199,6 +274,10 @@ impl FolderTree {
                     kind: e.kind,
                     expanded: false,
                     status: Status::Ready,
+                    link: e.link,
+                    size: e.size,
+                    modified: e.modified,
+                    hidden: e.hidden,
                 });
                 continue;
             }
@@ -219,6 +298,10 @@ impl FolderTree {
                 kind: Kind::Dir,
                 expanded,
                 status: self.status(&path),
+                link: e.link,
+                size: e.size,
+                modified: e.modified,
+                hidden: e.hidden,
             });
             if expanded {
                 self.push_children(fs, &path, depth + 1, out);
@@ -265,12 +348,14 @@ impl FolderTree {
             dir.push(part);
             self.expanded.insert(dir.clone());
         }
+        self.invalidate();
         self.selected = Some(path.to_owned());
         true
     }
 
     /// Reads all loaded folders again. What is shown stays until the new content is complete.
     pub fn refresh(&mut self, fs: &mut Fs) {
+        self.invalidate();
         for (dir, folder) in &mut self.folders {
             folder.generation = fs.load(dir);
             folder.incoming = Some(Vec::new());
@@ -300,10 +385,11 @@ impl FolderTree {
                     None => {
                         folder.entries.extend(entries);
                         if folder.entries.len() <= SORT_WHILE_LOADING {
-                            sort_entries(&mut folder.entries);
+                            sort_entries_by(&mut folder.entries, self.sort);
                         }
                     }
                 }
+                self.invalidate();
                 true
             }
             FsEvent::Finished {
@@ -315,6 +401,7 @@ impl FolderTree {
     }
 
     fn finish(&mut self, path: &Path, generation: Generation, end: End) -> bool {
+        let sort = self.sort;
         let Some(folder) = self.folders.get_mut(path) else {
             return false;
         };
@@ -330,11 +417,13 @@ impl FolderTree {
                 folder.incoming = None;
                 folder.status = Status::Failed;
                 folder.error = Some(error);
+                self.invalidate();
                 return true;
             }
             End::Cancelled => {
                 folder.incoming = None;
                 folder.status = Status::Incomplete;
+                self.invalidate();
                 return true;
             }
             End::Complete => {
@@ -357,7 +446,8 @@ impl FolderTree {
             }
             folder.entries = fresh;
         }
-        sort_entries(&mut folder.entries);
+        sort_entries_by(&mut folder.entries, sort);
+        self.invalidate();
         self.prune_below(path);
         true
     }
@@ -386,6 +476,7 @@ impl FolderTree {
 
     /// Forgets a folder, everything below it and the selection in it.
     fn forget(&mut self, path: &Path) {
+        self.invalidate();
         self.folders.retain(|p, _| !p.starts_with(path));
         self.expanded.retain(|p| !p.starts_with(path));
         if self.selected.as_ref().is_some_and(|s| s.starts_with(path)) {
@@ -405,5 +496,6 @@ impl FolderTree {
                 self.expanded.insert(p);
             }
         }
+        self.invalidate();
     }
 }

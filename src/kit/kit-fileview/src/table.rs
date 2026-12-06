@@ -1,0 +1,848 @@
+//! The table of a folder: columns for name, size, kind and date, folders that open in place,
+//! a selection of many entries, a rubber band, the keyboard and typing a name to jump to it.
+//!
+//! The table draws the rows of a [`FolderTree`] and reports what the user wants ([`TableEvent`]);
+//! it changes nothing on the disk. Only the visible rows are drawn, so a folder with a hundred
+//! thousand entries costs no more than one with a hundred.
+
+use std::path::PathBuf;
+
+use kit_app::egui::{self, Align2, Color32, FontId, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
+use kit_app::t;
+use kit_fs::{
+    EntryId, FileIcon, FolderTree, Fs, Kind, Link, Row, Sort, SortKey, Status, file_icon,
+};
+use kit_icons::IconManager;
+
+use crate::format::{date_text, kind_text, size_text};
+use crate::selection::{Mods, Selection, TypeAhead};
+use crate::view::{CHEVRON, ICON, INDENT, PAD, mark, paint_icon, tone_color};
+
+/// The columns, in the order they are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Column {
+    Name,
+    Size,
+    Kind,
+    Modified,
+}
+
+impl Column {
+    pub const ALL: [Column; 4] = [Column::Name, Column::Size, Column::Kind, Column::Modified];
+
+    fn key(self) -> SortKey {
+        match self {
+            Column::Name => SortKey::Name,
+            Column::Size => SortKey::Size,
+            Column::Kind => SortKey::Kind,
+            Column::Modified => SortKey::Modified,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Column::Name => "table.name",
+            Column::Size => "table.size",
+            Column::Kind => "table.kind",
+            Column::Modified => "table.modified",
+        }
+    }
+
+    fn default_width(self) -> f32 {
+        match self {
+            Column::Name => 240.0,
+            Column::Size => 80.0,
+            Column::Kind => 120.0,
+            Column::Modified => 140.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Col {
+    column: Column,
+    visible: bool,
+    width: f32,
+}
+
+/// What the user wants from the table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableEvent {
+    /// A file was opened (double click, Enter).
+    Open(PathBuf),
+    /// A folder was entered (double click, Enter): the application shows its content.
+    Enter(PathBuf),
+    /// The selection changed.
+    Selected,
+    /// A column header was clicked.
+    Sorted(Sort),
+}
+
+/// A press that may become a click, a drag of entries or a rubber band.
+#[derive(Debug, Clone, Copy)]
+struct Band {
+    /// Where it began, in the coordinates of the content (scrolled with it).
+    origin: egui::Vec2,
+}
+
+pub struct TableState {
+    cols: Vec<Col>,
+    pub selection: Selection,
+    typeahead: TypeAhead,
+    /// The revision of the rows the selection was last cleaned for.
+    seen_revision: u64,
+    scroll_to: Option<EntryId>,
+    /// What the last frame showed, for scrolling to the focus.
+    last_offset: f32,
+    last_height: f32,
+    band: Option<Band>,
+    /// Where the rows were drawn last, and how high they are (for tests and for scrolling).
+    last_view: Rect,
+    last_row_height: f32,
+    /// The table has the keyboard.
+    pub focused: bool,
+    request_focus: bool,
+}
+
+impl Default for TableState {
+    fn default() -> Self {
+        Self {
+            cols: Column::ALL
+                .iter()
+                .map(|c| Col {
+                    column: *c,
+                    visible: true,
+                    width: c.default_width(),
+                })
+                .collect(),
+            selection: Selection::default(),
+            typeahead: TypeAhead::default(),
+            seen_revision: 0,
+            scroll_to: None,
+            last_offset: 0.0,
+            last_height: 0.0,
+            band: None,
+            last_view: Rect::NOTHING,
+            last_row_height: 0.0,
+            focused: false,
+            request_focus: false,
+        }
+    }
+}
+
+const TABLE_ID: &str = "kit_fileview_table";
+/// Rows that Page Up and Page Down jump when the height is not known yet.
+const DEFAULT_PAGE: isize = 10;
+/// Narrowest a column can be dragged.
+const MIN_WIDTH: f32 = 40.0;
+
+impl TableState {
+    pub fn is_visible(&self, column: Column) -> bool {
+        self.cols
+            .iter()
+            .find(|c| c.column == column)
+            .is_some_and(|c| c.visible)
+    }
+
+    /// Shows or hides a column. The name is always there.
+    pub fn set_visible(&mut self, column: Column, visible: bool) {
+        if column == Column::Name {
+            return;
+        }
+        if let Some(c) = self.cols.iter_mut().find(|c| c.column == column) {
+            c.visible = visible;
+        }
+    }
+
+    /// Gives the table the keyboard with the next frame.
+    pub fn focus(&mut self) {
+        self.request_focus = true;
+    }
+
+    /// The paths of the selected entries, in the order they are shown.
+    pub fn selected_paths(&self, tree: &FolderTree) -> Vec<PathBuf> {
+        tree.rows_cached()
+            .iter()
+            .filter(|r| self.selection.contains(r.id))
+            .map(|r| r.path.clone())
+            .collect()
+    }
+
+    /// Selects the entry with this path (and scrolls to it), if it is shown.
+    pub fn select_path(&mut self, tree: &FolderTree, path: &std::path::Path) {
+        if let Some(row) = tree.rows_cached().iter().find(|r| r.path == path) {
+            let ids = [row.id];
+            self.selection.click(&ids, row.id, Mods::default());
+            self.scroll_to = Some(row.id);
+        }
+    }
+
+    /// Draws the table into `ui` and returns what the user did.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        tree: &mut FolderTree,
+        fs: &mut Fs,
+        icons: &mut IconManager,
+    ) -> Vec<TableEvent> {
+        let mut events = Vec::new();
+        tree.rows_ref(fs);
+        if tree.revision() != self.seen_revision {
+            self.seen_revision = tree.revision();
+            let ids: Vec<EntryId> = tree.rows_cached().iter().map(|r| r.id).collect();
+            self.selection.retain(&ids);
+        }
+
+        let row_height = (ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(24.0);
+        let widths = self.widths(ui.available_width());
+        self.header(ui, tree, row_height, &widths, &mut events);
+
+        let body = ui.available_rect_before_wrap();
+        let id = egui::Id::new(TABLE_ID);
+        // Underneath the scroll area: its bars stay on top and keep working.
+        let response = ui.interact(body, id, Sense::click_and_drag());
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    // Escape lets go of the selection, not of the keyboard.
+                    escape: true,
+                    ..Default::default()
+                },
+            );
+        });
+        if std::mem::take(&mut self.request_focus) || response.is_pointer_button_down_on() {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        self.focused = response.has_focus() || ui.memory(|m| m.has_focus(id));
+
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("kit_fileview_table_scroll")
+            .auto_shrink([false, false]);
+        if let Some(target) = self.scroll_to.take()
+            && let Some(i) = tree.rows_cached().iter().position(|r| r.id == target)
+        {
+            let top = i as f32 * row_height;
+            let (offset, height) = (self.last_offset, self.last_height);
+            if top < offset {
+                scroll = scroll.vertical_scroll_offset(top);
+            } else if top + row_height > offset + height && height > 0.0 {
+                scroll = scroll.vertical_scroll_offset(top + row_height - height);
+            }
+        }
+
+        let total: f32 = widths.iter().map(|(_, w)| *w).sum();
+        let rows = tree.rows_cached();
+        let output = scroll.show_rows(ui, row_height, rows.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for i in range {
+                let Some(row) = rows.get(i) else { continue };
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(total.max(ui.available_width()), row_height),
+                    Sense::hover(),
+                );
+                self.paint_row(ui, icons, row, rect, &widths, row_height);
+            }
+        });
+        let offset = output.state.offset.y;
+        let view = output.inner_rect;
+        self.last_offset = offset;
+        self.last_height = view.height();
+        self.last_view = view;
+        self.last_row_height = row_height;
+
+        if rows.is_empty() {
+            let key = match tree.status(tree.root()) {
+                Status::Loading => "table.loading",
+                Status::Failed => "table.failed",
+                Status::Incomplete | Status::Ready => "table.empty",
+            };
+            ui.painter().text(
+                view.center_top() + vec2(0.0, 24.0),
+                Align2::CENTER_TOP,
+                t(key),
+                FontId::proportional(14.0),
+                ui.visuals().weak_text_color(),
+            );
+        }
+
+        let rows_len = rows.len();
+        let geometry = Geometry {
+            view,
+            offset,
+            row_height,
+            rows: rows_len,
+        };
+        self.pointer(ui, &response, tree, &geometry, &widths, &mut events);
+        if self.focused {
+            self.keys(ui, tree, &geometry, &mut events);
+        }
+        self.paint_band(ui, &geometry);
+        events
+    }
+
+    /// The width of every visible column. The name takes what the others leave.
+    fn widths(&self, available: f32) -> Vec<(Column, f32)> {
+        let others: f32 = self
+            .cols
+            .iter()
+            .filter(|c| c.visible && c.column != Column::Name)
+            .map(|c| c.width)
+            .sum();
+        let name = (available - others - 12.0).max(160.0);
+        self.cols
+            .iter()
+            .filter(|c| c.visible)
+            .map(|c| {
+                (
+                    c.column,
+                    if c.column == Column::Name {
+                        name
+                    } else {
+                        c.width
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        tree: &mut FolderTree,
+        height: f32,
+        widths: &[(Column, f32)],
+        events: &mut Vec<TableEvent>,
+    ) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let visuals = ui.visuals().clone();
+        ui.painter().rect_filled(rect, 0.0, visuals.faint_bg_color);
+        let mut x = rect.min.x;
+        let sort = tree.sort();
+        for (column, width) in widths {
+            let cell = Rect::from_min_size(pos2(x, rect.min.y), vec2(*width, height));
+            let response = ui.interact(
+                cell,
+                egui::Id::new(("kit_fileview_header", *column as u8)),
+                Sense::click(),
+            );
+            if response.hovered() {
+                ui.painter()
+                    .rect_filled(cell, 0.0, visuals.widgets.hovered.weak_bg_fill);
+            }
+            let arrow = if sort.key == column.key() {
+                if sort.descending { " ▼" } else { " ▲" }
+            } else {
+                ""
+            };
+            let align = if *column == Column::Size {
+                Align2::RIGHT_CENTER
+            } else {
+                Align2::LEFT_CENTER
+            };
+            let tx = if *column == Column::Size {
+                cell.max.x - PAD
+            } else {
+                cell.min.x + PAD
+            };
+            ui.painter().with_clip_rect(cell).text(
+                pos2(tx, cell.center().y),
+                align,
+                format!("{}{arrow}", t(column.title())),
+                FontId::proportional(13.0),
+                visuals.strong_text_color(),
+            );
+            if response.clicked() {
+                let next = sort.toggled(column.key());
+                tree.set_sort(next);
+                events.push(TableEvent::Sorted(next));
+            }
+            response.context_menu(|ui| {
+                for other in Column::ALL {
+                    if other == Column::Name {
+                        continue;
+                    }
+                    let mut shown = self.is_visible(other);
+                    if ui.checkbox(&mut shown, t(other.title())).changed() {
+                        self.set_visible(other, shown);
+                    }
+                }
+            });
+            // The right edge of a column except the name drags its width.
+            if *column != Column::Name {
+                let grip =
+                    Rect::from_min_size(pos2(cell.min.x - 3.0, cell.min.y), vec2(6.0, height));
+                let drag = ui.interact(
+                    grip,
+                    egui::Id::new(("kit_fileview_grip", *column as u8)),
+                    Sense::drag(),
+                );
+                if drag.hovered() || drag.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                if drag.dragged() {
+                    // The name column gives way, so dragging left makes this one wider.
+                    let delta = -drag.drag_delta().x;
+                    if let Some(c) = self.cols.iter_mut().find(|c| c.column == *column) {
+                        c.width = (c.width + delta).max(MIN_WIDTH);
+                    }
+                }
+            }
+            x += *width;
+        }
+    }
+
+    fn paint_row(
+        &self,
+        ui: &Ui,
+        icons: &mut IconManager,
+        row: &Row,
+        rect: Rect,
+        widths: &[(Column, f32)],
+        row_height: f32,
+    ) {
+        let visuals = ui.visuals();
+        let selected = self.selection.contains(row.id);
+        let painter = ui.painter();
+        if selected {
+            let fill = if self.focused {
+                visuals.selection.bg_fill
+            } else {
+                visuals.widgets.inactive.bg_fill
+            };
+            painter.rect_filled(rect, 0.0, fill);
+        }
+        if self.focused && self.selection.focus() == Some(row.id) {
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                0.0,
+                egui::Stroke::new(1.0, visuals.selection.stroke.color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let plain = if selected && self.focused {
+            visuals.selection.stroke.color
+        } else {
+            visuals.text_color()
+        };
+        let color = if row.link == Link::Broken {
+            visuals.warn_fg_color
+        } else if row.hidden {
+            plain.gamma_multiply(0.65)
+        } else {
+            plain
+        };
+        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0));
+        let cy = rect.center().y;
+        let mut x = rect.min.x;
+        for (column, width) in widths {
+            let cell = Rect::from_min_size(pos2(x, rect.min.y), vec2(*width, row_height));
+            let clip = painter.with_clip_rect(cell.intersect(ui.clip_rect()));
+            match column {
+                Column::Name => {
+                    let is_dir = row.kind == Kind::Dir;
+                    let nx = cell.min.x + PAD + row.depth as f32 * INDENT;
+                    if is_dir {
+                        let chevron = if row.expanded {
+                            "tree.chevronDown"
+                        } else {
+                            "tree.chevronRight"
+                        };
+                        paint_icon(ui, icons, chevron, pos2(nx + CHEVRON / 2.0, cy), color);
+                    }
+                    let FileIcon { icon, tone } = file_icon(&row.label, is_dir, row.expanded);
+                    let tint = if color == plain {
+                        tone_color(tone, visuals.dark_mode, plain)
+                    } else {
+                        color
+                    };
+                    paint_icon(ui, icons, icon, pos2(nx + CHEVRON + ICON / 2.0, cy), tint);
+                    clip.text(
+                        pos2(nx + CHEVRON + ICON + 6.0, cy),
+                        Align2::LEFT_CENTER,
+                        mark(row),
+                        font.clone(),
+                        color,
+                    );
+                }
+                Column::Size => {
+                    if let Some(size) = row.size {
+                        clip.text(
+                            pos2(cell.max.x - PAD, cy),
+                            Align2::RIGHT_CENTER,
+                            size_text(size),
+                            font.clone(),
+                            color.gamma_multiply(0.85),
+                        );
+                    }
+                }
+                Column::Kind => {
+                    clip.text(
+                        pos2(cell.min.x + PAD, cy),
+                        Align2::LEFT_CENTER,
+                        kind_text(row),
+                        font.clone(),
+                        color.gamma_multiply(0.85),
+                    );
+                }
+                Column::Modified => {
+                    if let Some(time) = row.modified {
+                        clip.text(
+                            pos2(cell.min.x + PAD, cy),
+                            Align2::LEFT_CENTER,
+                            date_text(time),
+                            font.clone(),
+                            color.gamma_multiply(0.85),
+                        );
+                    }
+                }
+            }
+            x += *width;
+        }
+    }
+
+    /// Mouse: click, double click, chevron, rubber band.
+    fn pointer(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        tree: &mut FolderTree,
+        g: &Geometry,
+        widths: &[(Column, f32)],
+        events: &mut Vec<TableEvent>,
+    ) {
+        let mods = mods_of(ui.input(|i| i.modifiers));
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let inside = |p: egui::Pos2| g.view.contains(p);
+        // What lies under a point, copied, so that the tree can be changed afterwards.
+        let hit = |tree: &FolderTree, p: egui::Pos2| {
+            g.row_at(p)
+                .and_then(|i| tree.rows_cached().get(i))
+                .map(Hit::of)
+        };
+
+        if response.drag_started()
+            && let Some(p) = pointer.filter(|p| inside(*p))
+        {
+            let on_entry = g
+                .row_at(p)
+                .and_then(|i| tree.rows_cached().get(i))
+                .is_some_and(|r| self.on_entry(ui, r, p, g, widths));
+            // A press on an entry is a click or, later, the drag of the entry; anywhere else it
+            // is the start of a rubber band.
+            if !on_entry && !tree.rows_cached().is_empty() {
+                self.band = Some(Band {
+                    origin: g.content(p),
+                });
+                self.selection.begin_band(mods.ctrl || mods.shift);
+            } else if !on_entry {
+                self.selection.clear();
+            }
+        }
+        if let Some(band) = self.band {
+            if response.dragged()
+                && let Some(p) = pointer
+            {
+                let (a, b) = (band.origin.y, g.content(p).y);
+                let ids = g.ids_between(a.min(b), a.max(b), tree.rows_cached());
+                self.selection.update_band(&ids);
+                ui.ctx().request_repaint();
+            }
+            if response.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
+                self.band = None;
+                self.selection.end_band();
+                events.push(TableEvent::Selected);
+            }
+            return;
+        }
+
+        if response.clicked_by(egui::PointerButton::Primary)
+            && let Some(p) = pointer.filter(|p| inside(*p))
+        {
+            match hit(tree, p) {
+                Some(row) => {
+                    if row.is_dir && g.in_chevron(p, row.depth) {
+                        tree.toggle(&row.path);
+                    } else {
+                        let ids: Vec<EntryId> = tree.rows_cached().iter().map(|r| r.id).collect();
+                        self.selection.click(&ids, row.id, mods);
+                        events.push(TableEvent::Selected);
+                        if response.double_clicked() {
+                            events.push(open_event(row.is_dir, row.path));
+                        }
+                    }
+                }
+                None => {
+                    if !mods.ctrl && !mods.shift {
+                        self.selection.clear();
+                        events.push(TableEvent::Selected);
+                    }
+                }
+            }
+        }
+        if response.secondary_clicked()
+            && let Some(p) = pointer.filter(|p| inside(*p))
+            && let Some(row) = hit(tree, p)
+            && !self.selection.contains(row.id)
+        {
+            let ids: Vec<EntryId> = tree.rows_cached().iter().map(|r| r.id).collect();
+            self.selection.click(&ids, row.id, Mods::default());
+            events.push(TableEvent::Selected);
+        }
+    }
+
+    /// Whether a point is on the icon or the name of a row, not on the empty space around.
+    fn on_entry(
+        &self,
+        ui: &Ui,
+        row: &Row,
+        p: egui::Pos2,
+        g: &Geometry,
+        widths: &[(Column, f32)],
+    ) -> bool {
+        let Some((_, name_width)) = widths.first() else {
+            return false;
+        };
+        let left = g.view.min.x + PAD + row.depth as f32 * INDENT;
+        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0));
+        let text = ui
+            .painter()
+            .layout_no_wrap(mark(row), font, Color32::WHITE)
+            .size()
+            .x;
+        let right = (left + CHEVRON + ICON + 6.0 + text).min(g.view.min.x + name_width);
+        p.x >= left && p.x <= right
+    }
+
+    fn paint_band(&self, ui: &Ui, g: &Geometry) {
+        let (Some(band), Some(p)) = (self.band, ui.input(|i| i.pointer.interact_pos())) else {
+            return;
+        };
+        let origin = pos2(
+            g.view.min.x + band.origin.x,
+            g.view.min.y - g.offset + band.origin.y,
+        );
+        let rect = Rect::from_two_pos(origin, p).intersect(g.view);
+        let accent = ui.visuals().selection.bg_fill;
+        let painter = ui.painter_at(g.view);
+        painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.35));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    fn keys(
+        &mut self,
+        ui: &mut Ui,
+        tree: &mut FolderTree,
+        g: &Geometry,
+        events: &mut Vec<TableEvent>,
+    ) {
+        let ids: Vec<EntryId> = tree.rows_cached().iter().map(|r| r.id).collect();
+        let before = (self.selection.len(), self.selection.focus());
+        let now = ui.input(|i| i.time);
+        let page = if g.row_height > 0.0 && g.view.height() > 0.0 {
+            ((g.view.height() / g.row_height) as isize - 1).max(1)
+        } else {
+            DEFAULT_PAGE
+        };
+        let pressed = |ui: &mut Ui, key: Key| -> Option<Modifiers> {
+            ui.input_mut(|i| {
+                let m = i.modifiers;
+                i.consume_key(m, key).then_some(m)
+            })
+        };
+        let mut moved = false;
+        let moves: [(Key, isize); 4] = [
+            (Key::ArrowDown, 1),
+            (Key::ArrowUp, -1),
+            (Key::PageDown, page),
+            (Key::PageUp, -page),
+        ];
+        for (key, delta) in moves {
+            if let Some(m) = pressed(ui, key) {
+                self.selection.move_focus(&ids, delta, mods_of(m));
+                moved = true;
+            }
+        }
+        if let Some(m) = pressed(ui, Key::Home) {
+            self.selection.focus_index(&ids, 0, mods_of(m));
+            moved = true;
+        }
+        if let Some(m) = pressed(ui, Key::End) {
+            self.selection
+                .focus_index(&ids, ids.len().saturating_sub(1), mods_of(m));
+            moved = true;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+            self.selection.select_all(&ids);
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Space)) {
+            self.selection.toggle_focus();
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.selection.clear();
+        }
+
+        let rows = tree.rows_cached();
+        let focus_row = self
+            .selection
+            .focus()
+            .and_then(|f| rows.iter().position(|r| r.id == f));
+        // Left and right fold the tree and walk along it.
+        if let Some(i) = focus_row
+            && let Some(row) = rows.get(i)
+        {
+            let (path, depth, is_dir, expanded) = (
+                row.path.clone(),
+                row.depth,
+                row.kind == Kind::Dir,
+                row.expanded,
+            );
+            if pressed(ui, Key::ArrowRight).is_some() {
+                if is_dir && !expanded {
+                    tree.expand(&path);
+                } else if rows.get(i + 1).is_some_and(|n| n.depth > depth) {
+                    self.selection.move_focus(&ids, 1, Mods::default());
+                    moved = true;
+                }
+            } else if pressed(ui, Key::ArrowLeft).is_some() {
+                if expanded {
+                    tree.collapse(&path);
+                } else if let Some(p) = rows
+                    .get(..i)
+                    .and_then(|r| r.iter().rposition(|r| r.depth < depth))
+                {
+                    self.selection.focus_index(&ids, p, Mods::default());
+                    moved = true;
+                }
+            } else if pressed(ui, Key::Enter).is_some() {
+                events.push(open_event(is_dir, path));
+            }
+        }
+
+        // Typing a name.
+        let typed: Vec<char> = ui.input(|i| {
+            if i.modifiers.command || i.modifiers.alt {
+                return Vec::new();
+            }
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(s) => Some(s.chars().collect::<Vec<_>>()),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|c| !c.is_control())
+                .collect()
+        });
+        for ch in typed {
+            let rows = tree.rows_cached();
+            let from = self
+                .selection
+                .focus()
+                .and_then(|f| rows.iter().position(|r| r.id == f));
+            let found = self
+                .typeahead
+                .press(ch, now, from, rows.iter().map(|r| r.label.as_str()));
+            if let Some(i) = found {
+                self.selection.focus_index(&ids, i, Mods::default());
+                moved = true;
+            }
+        }
+
+        if moved && let Some(f) = self.selection.focus() {
+            self.scroll_to = Some(f);
+        }
+        if (self.selection.len(), self.selection.focus()) != before {
+            events.push(TableEvent::Selected);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Where the rows are on the screen in this frame.
+struct Geometry {
+    view: Rect,
+    offset: f32,
+    row_height: f32,
+    rows: usize,
+}
+
+impl Geometry {
+    /// A screen point in the coordinates of the content.
+    fn content(&self, p: egui::Pos2) -> egui::Vec2 {
+        vec2(p.x - self.view.min.x, p.y - self.view.min.y + self.offset)
+    }
+
+    /// The row under a point, if there is one.
+    fn row_at(&self, p: egui::Pos2) -> Option<usize> {
+        let y = self.content(p).y;
+        if y < 0.0 || self.row_height <= 0.0 {
+            return None;
+        }
+        let i = (y / self.row_height) as usize;
+        (i < self.rows).then_some(i)
+    }
+
+    /// The ids of the rows that lie between two heights of the content.
+    fn ids_between(&self, top: f32, bottom: f32, rows: &[Row]) -> Vec<EntryId> {
+        if self.row_height <= 0.0 {
+            return Vec::new();
+        }
+        let first = (top.max(0.0) / self.row_height) as usize;
+        let last = (bottom.max(0.0) / self.row_height) as usize;
+        rows.iter()
+            .skip(first)
+            .take(last.saturating_sub(first) + 1)
+            .map(|r| r.id)
+            .collect()
+    }
+
+    fn in_chevron(&self, p: egui::Pos2, depth: usize) -> bool {
+        let left = self.view.min.x + PAD + depth as f32 * INDENT;
+        p.x >= left && p.x <= left + CHEVRON
+    }
+}
+
+/// The row under the pointer.
+struct Hit {
+    id: EntryId,
+    path: PathBuf,
+    is_dir: bool,
+    depth: usize,
+}
+
+impl Hit {
+    fn of(row: &Row) -> Self {
+        Self {
+            id: row.id,
+            path: row.path.clone(),
+            is_dir: row.kind == Kind::Dir,
+            depth: row.depth,
+        }
+    }
+}
+
+fn mods_of(m: Modifiers) -> Mods {
+    Mods {
+        ctrl: m.command,
+        shift: m.shift,
+    }
+}
+
+fn open_event(is_dir: bool, path: PathBuf) -> TableEvent {
+    if is_dir {
+        TableEvent::Enter(path)
+    } else {
+        TableEvent::Open(path)
+    }
+}
+
+#[cfg(test)]
+mod tests;

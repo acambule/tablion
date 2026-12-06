@@ -11,10 +11,10 @@ use kit_app::t;
 use kit_fs::{FileIcon, FolderTree, Fs, Kind, Row, Status, Tone, file_icon};
 use kit_icons::IconManager;
 
-const INDENT: f32 = 14.0;
-const ICON: f32 = 16.0;
-const CHEVRON: f32 = 16.0;
-const PAD: f32 = 8.0;
+pub(crate) const INDENT: f32 = 14.0;
+pub(crate) const ICON: f32 = 16.0;
+pub(crate) const CHEVRON: f32 = 16.0;
+pub(crate) const PAD: f32 = 8.0;
 const TREE_ID: &str = "kit_fileview_tree";
 
 /// What the user asked for.
@@ -102,7 +102,7 @@ pub(crate) fn new_parent(tree: &FolderTree) -> PathBuf {
 }
 
 /// The label with a sign behind it while the folder is read, only partly read, or unreadable.
-fn mark(row: &Row) -> String {
+pub(crate) fn mark(row: &Row) -> String {
     match row.status {
         Status::Ready => row.label.clone(),
         Status::Loading => format!("{} …", row.label),
@@ -111,7 +111,7 @@ fn mark(row: &Row) -> String {
     }
 }
 
-fn tone_color(tone: Tone, dark: bool, plain: Color32) -> Color32 {
+pub(crate) fn tone_color(tone: Tone, dark: bool, plain: Color32) -> Color32 {
     let pick = |d: [u8; 3], l: [u8; 3]| {
         let c = if dark { d } else { l };
         Color32::from_rgb(c[0], c[1], c[2])
@@ -128,7 +128,13 @@ fn tone_color(tone: Tone, dark: bool, plain: Color32) -> Color32 {
     }
 }
 
-fn paint_icon(ui: &Ui, icons: &mut IconManager, name: &str, center: egui::Pos2, color: Color32) {
+pub(crate) fn paint_icon(
+    ui: &Ui,
+    icons: &mut IconManager,
+    name: &str,
+    center: egui::Pos2,
+    color: Color32,
+) {
     let size = if name.starts_with("tree.chevron") {
         14.0
     } else {

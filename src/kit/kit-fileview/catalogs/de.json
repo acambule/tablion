@@ -44,5 +44,18 @@
   "setting.explorer.compactFolders": "Ordner zusammenfassen",
   "setting.explorer.compactFolders.description": "Einen Ordner, der nur einen Ordner enthält, mit diesem zusammen zeigen.",
   "setting.explorer.useTrash": "In den Papierkorb löschen",
-  "setting.explorer.useTrash.description": "Gelöschtes in den Papierkorb verschieben (braucht das Programm \"gio\"), sonst endgültig löschen."
+  "setting.explorer.useTrash.description": "Gelöschtes in den Papierkorb verschieben (braucht das Programm \"gio\"), sonst endgültig löschen.",
+  "table.name": "Name",
+  "table.size": "Größe",
+  "table.kind": "Typ",
+  "table.modified": "Geändert",
+  "table.date_format": "%d.%m.%Y %H:%M",
+  "table.type.folder": "Ordner",
+  "table.type.file": "Datei",
+  "table.type.ext": "{ext}-Datei",
+  "table.type.other": "Spezialdatei",
+  "table.type.broken_link": "Defekter Link",
+  "table.loading": "Lädt …",
+  "table.empty": "Dieser Ordner ist leer.",
+  "table.failed": "Dieser Ordner kann nicht gelesen werden."
 }

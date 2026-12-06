@@ -9,6 +9,19 @@ use std::time::SystemTime;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct EntryId(pub(crate) u64);
 
+impl EntryId {
+    /// An id with a number of one's own choosing, for tests of code that works on ids.
+    #[doc(hidden)]
+    pub fn test(number: u64) -> Self {
+        Self(number)
+    }
+
+    #[doc(hidden)]
+    pub fn test_number(self) -> u64 {
+        self.0
+    }
+}
+
 impl fmt::Display for EntryId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "#{}", self.0)
@@ -54,6 +67,18 @@ impl Entry {
     pub fn is_dir(&self) -> bool {
         self.kind == Kind::Dir
     }
+
+    /// The part of the name after the last dot, if there is one that is not the whole name
+    /// (`.env` has none).
+    pub fn extension(&self) -> Option<&str> {
+        extension(&self.label)
+    }
+}
+
+/// The extension of a name for display and sorting (`a.tar.gz` gives `gz`).
+pub fn extension(label: &str) -> Option<&str> {
+    let (stem, ext) = label.rsplit_once('.')?;
+    (!stem.is_empty() && !ext.is_empty()).then_some(ext)
 }
 
 /// Why a folder could not be read (completely).

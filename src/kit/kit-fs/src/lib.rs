@@ -19,13 +19,13 @@ mod service;
 mod sort;
 mod tree;
 
-pub use entry::{Entry, EntryId, Kind, Link, LoadError};
+pub use entry::{Entry, EntryId, Kind, Link, LoadError, extension};
 pub use exclude::{DEFAULT_EXCLUDES, Excludes};
 pub use icons::{FileIcon, IconRule, Tone, file_icon, register_icon_rule};
 pub use mounts::Mounts;
 pub use path::clean_path;
 pub use service::{End, Fs, FsEvent, Generation};
-pub use sort::{natural_cmp, sort_entries};
+pub use sort::{Sort, SortKey, natural_cmp, sort_entries, sort_entries_by};
 pub use tree::{FolderTree, Row, Status};
 
 #[cfg(test)]

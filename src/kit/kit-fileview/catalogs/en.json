@@ -37,5 +37,18 @@
   "explorer.error.exists": "\"{name}\" already exists here.",
   "explorer.error.missing": "{path} does not exist any more.",
   "explorer.error.into_itself": "A folder cannot be moved into itself.",
-  "explorer.error.system": "{path}: {reason}"
+  "explorer.error.system": "{path}: {reason}",
+  "table.name": "Name",
+  "table.size": "Size",
+  "table.kind": "Type",
+  "table.modified": "Modified",
+  "table.date_format": "%Y-%m-%d %H:%M",
+  "table.type.folder": "Folder",
+  "table.type.file": "File",
+  "table.type.ext": "{ext} file",
+  "table.type.other": "Special file",
+  "table.type.broken_link": "Broken link",
+  "table.loading": "Loading…",
+  "table.empty": "This folder is empty.",
+  "table.failed": "This folder cannot be read."
 }
