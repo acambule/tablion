@@ -20,7 +20,7 @@ kit-settings 0.2.0 0a5327e73ee81963
 kit-shell 0.3.0 fb4f90062217641a
 kit-tasks 0.1.0 7cc394b68bf39f00
 kit-templates 0.1.0 08c598d371bf850e
-kit-terminal 0.1.0 0dc250c696714abd
+kit-terminal 0.1.1 f7c591f47dea226c
 kit-terminal-view 0.1.0 b586654ce0009138
 kit-theme 0.1.0 b4dba23448828153
 kit-workspaces 0.1.0 7266f61b4e5f861a

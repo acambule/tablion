@@ -1,0 +1,53 @@
+running 32 tests
+test tests::a_missing_program_is_an_error_and_a_bad_directory_too ... ok
+test tests::a_program_with_bracketed_paste_gets_the_text_in_brackets ... ok
+test tests::a_selection_returns_its_text_across_lines_and_scrolled_away_parts ... ok
+test tests::a_paste_cannot_end_the_bracket_early ... ok
+test tests::an_empty_click_selects_nothing_and_ranges_report_their_cells ... ok
+test tests::colors_attributes_and_wide_characters_are_tracked ... ok
+test tests::a_program_that_wants_the_mouse_gets_it_and_others_do_not ... ok
+test tests::a_wrapped_line_is_copied_without_a_line_break ... ok
+test tests::dropping_the_terminal_ends_the_process ... ok
+test tests::cursor_keys_follow_the_application_mode ... ok
+test tests::keys_encode_like_an_xterm ... ok
+test tests::ctrl_c_interrupts_a_running_program ... ok
+test tests::killing_ends_the_process ... ok
+test tests::nothing_is_written_after_the_process_has_ended ... ok
+test tests::lines_of_the_whole_buffer_can_be_read_whatever_the_view ... ok
+test tests::old_lines_can_be_scrolled_back_to_and_new_output_keeps_the_view_below ... ok
+test tests::pasted_text_arrives_with_line_breaks_as_returns ... ok
+test tests::selecting_words_and_lines_expands_to_whole_words_and_lines ... ok
+test tests::the_alternate_screen_and_the_application_cursor_mode_are_tracked ... ok
+test tests::the_bell_is_reported_once ... ok
+test tests::the_default_shell_is_the_users_shell_or_sh ... ok
+test tests::the_cursor_position_request_is_answered ... ok
+test tests::the_exit_code_is_reported ... ok
+test tests::the_mouse_is_encoded_for_each_protocol_mode_and_encoding ... ok
+test tests::the_device_attributes_request_is_answered ... ok
+test tests::the_output_of_a_command_appears_on_the_screen_and_the_exit_is_reported ... ok
+test tests::the_title_set_by_the_program_is_kept ... ok
+test tests::the_size_reaches_the_program_and_changes_with_resize ... ok
+test tests::word_ranges_follow_paths_and_options ... ok
+test tests::the_working_directory_and_environment_are_applied ... ok
+test tests::a_lot_of_output_is_processed_in_slices_and_arrives_completely ... ok
+test tests::input_reaches_an_interactive_shell ... FAILED
+
+failures:
+
+---- tests::input_reaches_an_interactive_shell stdout ----
+
+thread 'tests::input_reaches_an_interactive_shell' (4919) panicked at kit/kit-terminal/src/tests.rs:34:9:
+42: screen:
+echo $((6*7))
+$ 42
+$ 
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::input_reaches_an_interactive_shell
+
+test result: FAILED. 31 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.24s
+
+error: test failed, to rerun pass `-p kit-terminal --lib`
+Error: Process completed with exit code 101.
