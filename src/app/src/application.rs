@@ -58,6 +58,7 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("file.emptyTrash", "files"),
     CommandDef::new("file.newFolder", "files"),
     CommandDef::new("file.newFile", "files"),
+    CommandDef::new("job.panel", "files"),
     CommandDef::new("job.cancel", "files"),
     CommandDef::new("tab.new", "tabs"),
     CommandDef::new("tab.reopen", "tabs"),
@@ -570,6 +571,7 @@ impl Application for Tablion {
                     MenuItem::Command("file.restore"),
                     MenuItem::Command("file.emptyTrash"),
                     MenuItem::Separator,
+                    MenuItem::Command("job.panel"),
                     MenuItem::Command("job.cancel"),
                     MenuItem::Separator,
                 ],
@@ -630,7 +632,7 @@ impl Application for Tablion {
     }
 
     fn enabled(&self, command: &str) -> Option<bool> {
-        if command == "job.cancel" {
+        if command == "job.panel" || command == "job.cancel" {
             return Some(self.jobs.as_ref().is_some_and(Jobs::has_active));
         }
         let desk = self.desk.as_ref()?;
@@ -655,6 +657,12 @@ impl Application for Tablion {
             }
             return true;
         }
+        if command == "job.panel" {
+            if let Some(jobs) = self.jobs.as_mut() {
+                jobs.toggle_panel();
+            }
+            return true;
+        }
         let Some(desk) = self.desk.as_mut() else {
             return false;
         };
@@ -670,8 +678,8 @@ impl Application for Tablion {
                 StatusItem::new("jobs.running", StatusSide::Left)
                     .order(-60)
                     .text(text)
-                    .tooltip(t("command.job.cancel"))
-                    .command("job.cancel")
+                    .tooltip(t("command.job.panel"))
+                    .command("job.panel")
                     .important(true),
             );
         }

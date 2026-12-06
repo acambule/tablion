@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
 
 use kit_app::{egui, t, tf};
 use kit_fileops::engine::{
@@ -42,6 +43,10 @@ struct Active {
     /// A paste of cut files: when it is done, the clipboard is emptied.
     cut: bool,
     progress: Option<Progress>,
+    /// Paused by the user (the engine reports it only with its next progress).
+    paused: bool,
+    /// When the work itself began, and how many bytes were done then: for speed and time left.
+    running: Option<(Instant, u64)>,
 }
 
 /// A question of the engine that waits for an answer.
@@ -70,6 +75,8 @@ pub struct Jobs {
     problems: Vec<Problems>,
     interrupted: Vec<Interrupted>,
     notices: Vec<Notice>,
+    /// The window with the jobs is open.
+    panel: bool,
 }
 
 fn operand(target: &Target) -> Operand {
@@ -192,6 +199,7 @@ impl Jobs {
             problems: Vec::new(),
             interrupted: Vec::new(),
             notices: Vec::new(),
+            panel: false,
         }
     }
 
@@ -227,6 +235,8 @@ impl Jobs {
                 cut,
                 created,
                 progress: None,
+                paused: false,
+                running: None,
             },
         );
     }
@@ -262,6 +272,23 @@ impl Jobs {
         }
     }
 
+    /// Opens the window with the jobs, or closes it.
+    pub fn toggle_panel(&mut self) {
+        self.panel = !self.panel;
+    }
+
+    /// Stops one job where it is, or lets it go on.
+    fn set_paused(&mut self, job: JobId, paused: bool) {
+        if let Some(a) = self.active.get_mut(&job) {
+            a.paused = paused;
+            if paused {
+                self.engine.pause(job);
+            } else {
+                self.engine.resume(job);
+            }
+        }
+    }
+
     /// Shows what a crashed run left half done.
     pub fn recovered(&mut self, recovered: Recovered) {
         for problem in &recovered.problems {
@@ -279,6 +306,10 @@ impl Jobs {
             match event {
                 Event::Progress(p) => {
                     if let Some(a) = self.active.get_mut(&p.job) {
+                        if p.phase == Phase::Running && a.running.is_none() {
+                            a.running = Some((Instant::now(), p.bytes_done));
+                        }
+                        a.paused = p.paused;
                         a.progress = Some(p);
                     }
                 }
@@ -356,6 +387,9 @@ impl Jobs {
     // ---- dialogs ----------------------------------------------------------------------------
 
     pub fn overlay(&mut self, ctx: &egui::Context) {
+        if self.panel {
+            self.panel_window(ctx);
+        }
         if self.confirm.is_some() {
             self.confirm_dialog(ctx);
         } else if !self.questions.is_empty() {
@@ -364,6 +398,66 @@ impl Jobs {
             self.problems_dialog(ctx);
         } else if !self.interrupted.is_empty() {
             self.interrupted_dialog(ctx);
+        }
+    }
+
+    /// The jobs one under the other: what they do, how far they are, and the buttons to stop
+    /// them. Only commands of the user change them; the window itself touches no file.
+    fn panel_window(&mut self, ctx: &egui::Context) {
+        if self.active.is_empty() {
+            return;
+        }
+        let mut open = true;
+        let mut pause = Vec::new();
+        let mut cancel = Vec::new();
+        egui::Window::new(t("jobs.title"))
+            .id(egui::Id::new("tablion_jobs"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -36.0))
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                for (job, a) in &self.active {
+                    ui.horizontal(|ui| {
+                        ui.strong(t(a.label));
+                        if a.paused {
+                            ui.weak(t("jobs.paused"));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(t("jobs.cancel")).clicked() {
+                                cancel.push(*job);
+                            }
+                            let key = if a.paused {
+                                "jobs.resume"
+                            } else {
+                                "jobs.pause"
+                            };
+                            if ui.button(t(key)).clicked() {
+                                pause.push((*job, !a.paused));
+                            }
+                        });
+                    });
+                    let (fraction, detail) = job_detail(a);
+                    let mut bar = egui::ProgressBar::new(fraction.unwrap_or(0.0));
+                    if fraction.is_none() {
+                        bar = bar.animate(true);
+                    }
+                    ui.add(bar);
+                    if let Some(detail) = detail {
+                        ui.weak(detail);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        if !open {
+            self.panel = false;
+        }
+        for (job, paused) in pause {
+            self.set_paused(job, paused);
+        }
+        for job in cancel {
+            self.engine.cancel(job);
         }
     }
 
@@ -628,6 +722,68 @@ impl Jobs {
     }
 }
 
+/// How far a job is (`None` while that is not known) and a line about it: the entry, the speed
+/// and the time left.
+fn job_detail(a: &Active) -> (Option<f32>, Option<String>) {
+    let Some(p) = a.progress.as_ref().filter(|p| p.phase == Phase::Running) else {
+        return (None, None);
+    };
+    let fraction = if p.bytes_total > 0 {
+        Some(p.bytes_done as f64 / p.bytes_total as f64)
+    } else if p.files_total > 0 {
+        Some(p.files_done as f64 / p.files_total as f64)
+    } else {
+        None
+    }
+    .map(|f| f.clamp(0.0, 1.0) as f32);
+    let name = name_of_path(&p.current);
+    let mut parts = vec![name];
+    if p.bytes_total > 0 {
+        let (done, total) = (
+            kit_fileview::size_text(p.bytes_done),
+            kit_fileview::size_text(p.bytes_total),
+        );
+        parts.push(tf("jobs.bytes", &[("done", &done), ("total", &total)]));
+        if let Some((since, base)) = a.running.filter(|_| !a.paused) {
+            let secs = since.elapsed().as_secs_f64();
+            let moved = p.bytes_done.saturating_sub(base);
+            if secs >= 1.0 && moved > 0 {
+                let rate = moved as f64 / secs;
+                parts.push(tf(
+                    "jobs.speed",
+                    &[("speed", &kit_fileview::size_text(rate as u64))],
+                ));
+                let left = p.bytes_total.saturating_sub(p.bytes_done) as f64 / rate;
+                parts.push(tf("jobs.left", &[("time", &duration_text(left))]));
+            }
+        }
+    }
+    (fraction, Some(parts.join(" · ")))
+}
+
+fn name_of_path(path: &RawPath) -> String {
+    path_text(path)
+        .rsplit('/')
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// "45 s", "3 min", "2 h 5 min".
+fn duration_text(secs: f64) -> String {
+    // Not a number or endless: shown as the longest span, never a panic.
+    let s = if secs.is_nan() {
+        0
+    } else {
+        secs.clamp(0.0, 2_592_000.0) as u64
+    };
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min", s.div_ceil(60)),
+        _ => format!("{} h {} min", s / 3600, (s % 3600) / 60),
+    }
+}
+
 fn path_text(path: &RawPath) -> String {
     path.as_path().to_string_lossy().into_owned()
 }
@@ -700,4 +856,51 @@ fn error_text(kind: ErrorKind, detail: &str) -> String {
         return tf(key, &[("detail", detail)]);
     }
     t(key).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_left_is_told_in_the_largest_fitting_unit() {
+        assert_eq!(duration_text(0.4), "0 s");
+        assert_eq!(duration_text(59.0), "59 s");
+        assert_eq!(duration_text(61.0), "2 min");
+        assert_eq!(duration_text(7_500.0), "2 h 5 min");
+        assert_eq!(duration_text(f64::NAN), "0 s");
+        assert_eq!(duration_text(f64::INFINITY), "720 h 0 min");
+    }
+
+    #[test]
+    fn a_job_shows_its_entry_and_how_far_it_is() {
+        let progress = |bytes_done| Progress {
+            job: JobId(1),
+            phase: Phase::Running,
+            files_done: 1,
+            files_total: 4,
+            bytes_done,
+            bytes_total: 1000,
+            current: RawPath::from("/a/b/big.iso"),
+            paused: false,
+        };
+        let mut a = Active {
+            label: "job.copy",
+            quiet: false,
+            created: None,
+            cut: false,
+            progress: Some(progress(250)),
+            paused: false,
+            running: None,
+        };
+        let (fraction, detail) = job_detail(&a);
+        assert_eq!(fraction, Some(0.25));
+        assert!(detail.is_some_and(|d| d.starts_with("big.iso")));
+        // Before the work begins nothing is promised.
+        a.progress = Some(Progress {
+            phase: Phase::Planning,
+            ..progress(0)
+        });
+        assert_eq!(job_detail(&a), (None, None));
+    }
 }
