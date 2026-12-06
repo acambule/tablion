@@ -5,5 +5,7 @@
   "pathbar.no_folders": "No subfolders",
   "pathbar.failed": "Cannot be read",
   "pathbar.edit": "Type a path",
+  "pathbar.accept": "Go to this path",
+  "pathbar.cancel": "Cancel",
   "pathbar.hint": "Path"
 }

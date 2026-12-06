@@ -57,5 +57,13 @@
   "table.type.broken_link": "Defekter Link",
   "table.loading": "Lädt …",
   "table.empty": "Dieser Ordner ist leer.",
-  "table.failed": "Dieser Ordner kann nicht gelesen werden."
+  "table.failed": "Dieser Ordner kann nicht gelesen werden.",
+  "table.incomplete": "Dieser Ordner wird nur teilweise angezeigt.",
+  "table.retry": "Erneut versuchen",
+  "table.error.not_found": "Er existiert nicht mehr.",
+  "table.error.permission": "Keine Berechtigung.",
+  "table.error.timed_out": "Das Laufwerk hat nicht rechtzeitig geantwortet.",
+  "table.error.rejected": "Das Laufwerk ist mit anderen Anfragen beschäftigt.",
+  "table.error.failed": "{text}",
+  "table.error.internal": "Interner Fehler."
 }

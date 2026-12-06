@@ -5,7 +5,9 @@
 //! opened (`Application::open_file`) and reports what was renamed or deleted
 //! (`Application::file_changed`).
 
+mod chrome;
 mod format;
+mod grid;
 mod history;
 mod module;
 mod selection;
@@ -14,6 +16,7 @@ mod text;
 mod view;
 
 pub use format::{date_text, kind_text, size_text};
+pub use grid::{GridMode, GridState};
 pub use history::History;
 pub use module::ExplorerModule;
 pub use selection::{Mods, Selection, TypeAhead};

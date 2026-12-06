@@ -1736,7 +1736,7 @@ version = "0.2.0"
 
 [[package]]
 name = "kit-fileview"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "kit-app",
  "kit-fileops",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "kit-icons"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "resvg",
@@ -1794,10 +1794,11 @@ dependencies = [
 
 [[package]]
 name = "kit-pathbar"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kit-app",
  "kit-fs",
+ "kit-icons",
  "kit-tasks",
 ]
 

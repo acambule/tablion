@@ -6,10 +6,12 @@
 //! its own with [`register`].
 
 mod builtin;
+mod button;
 mod manager;
 mod render;
 
 pub use builtin::{ICONS, register, registered, svg};
+pub use button::{BUTTON, GLYPH, icon_button, paint_icon};
 pub use manager::IconManager;
 pub use render::{Raster, render};
 

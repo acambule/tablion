@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use kit_app::egui::{self, Key, Sense, Ui, vec2};
 use kit_app::t;
 use kit_fs::{Fs, Lists, Status};
+use kit_icons::{BUTTON, IconManager, icon_button};
 use kit_tasks::Wake;
 
 use crate::crumbs::{self, Crumb};
@@ -19,6 +20,8 @@ pub enum PathBarEvent {
 /// So many folders fit in a menu before it scrolls.
 const MENU_HEIGHT: f32 = 320.0;
 const SEPARATOR: &str = "›";
+/// So many candidates are listed under the field.
+const MAX_CANDIDATES: usize = 12;
 
 pub struct PathBar {
     fs: Fs,
@@ -27,6 +30,8 @@ pub struct PathBar {
     editing: Option<String>,
     /// The text field takes the focus in the next frame.
     focus: bool,
+    /// The candidate chosen with the arrow keys.
+    pick: Option<usize>,
 }
 
 impl PathBar {
@@ -36,11 +41,17 @@ impl PathBar {
             lists: Lists::new(),
             editing: None,
             focus: false,
+            pick: None,
         }
     }
 
     pub fn is_editing(&self) -> bool {
         self.editing.is_some()
+    }
+
+    /// The text being typed, while there is one.
+    pub fn text(&self) -> Option<&str> {
+        self.editing.as_deref()
     }
 
     /// Switches to typing a path, starting with `current`.
@@ -71,16 +82,41 @@ impl PathBar {
         self.lists = Lists::new();
     }
 
-    /// Draws the bar for `folder` in the room of `ui`.
-    pub fn show(&mut self, ui: &mut Ui, folder: &Path) -> Option<PathBarEvent> {
+    /// Draws the bar for `folder` over the whole width of `ui`.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        icons: &mut IconManager,
+        folder: &Path,
+    ) -> Option<PathBarEvent> {
         self.tick();
-        if self.editing.is_some() {
-            return self.show_edit(ui);
-        }
-        self.show_crumbs(ui, folder)
+        let width = ui.available_width();
+        let visuals = ui.visuals();
+        let frame = egui::Frame::new()
+            .fill(visuals.extreme_bg_color)
+            .stroke(visuals.widgets.noninteractive.bg_stroke)
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(4, 1));
+        frame
+            .show(ui, |ui| {
+                // The frame takes what is left of the line, less its own margins.
+                ui.set_min_width((width - 10.0).max(0.0));
+                ui.set_min_height(BUTTON);
+                if self.editing.is_some() {
+                    self.show_edit(ui, icons)
+                } else {
+                    self.show_crumbs(ui, icons, folder)
+                }
+            })
+            .inner
     }
 
-    fn show_crumbs(&mut self, ui: &mut Ui, folder: &Path) -> Option<PathBarEvent> {
+    fn show_crumbs(
+        &mut self,
+        ui: &mut Ui,
+        icons: &mut IconManager,
+        folder: &Path,
+    ) -> Option<PathBarEvent> {
         let all = crumbs::crumbs(folder);
         let font = egui::TextStyle::Button.resolve(ui.style());
         let color = ui.visuals().text_color();
@@ -96,10 +132,12 @@ impl PathBar {
             .iter()
             .map(|c| measure(&c.label) + pad + sep_width)
             .collect();
-        let hidden = crumbs::hidden_count(&widths, sep_width + pad, ui.available_width());
+        let room = ui.available_width() - BUTTON - ui.spacing().item_spacing.x;
+        let hidden = crumbs::hidden_count(&widths, sep_width + pad, room);
 
         let mut event = None;
-        let row = ui.horizontal(|ui| {
+        let mut edit = false;
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if hidden > 0 {
                 let (earlier, _) = all.split_at(hidden);
@@ -115,18 +153,24 @@ impl PathBar {
                 });
             }
             for crumb in all.iter().skip(hidden) {
-                if ui.button(&crumb.label).clicked() {
+                let button = ui.button(&crumb.label);
+                if button.clicked() {
                     event = Some(PathBarEvent::Go(crumb.path.clone()));
                 }
+                button.on_hover_text(crumb.path.display().to_string());
                 if let Some(go) = self.folder_menu(ui, crumb) {
                     event = Some(go);
                 }
             }
             // The room behind the crumbs: a click there starts typing.
-            let rest = ui.available_size_before_wrap();
-            ui.allocate_response(vec2(rest.x.max(0.0), rest.y), Sense::click())
+            let rest = (ui.available_width() - BUTTON).max(0.0);
+            let behind = ui.allocate_response(vec2(rest, BUTTON), Sense::click());
+            edit = behind.clicked();
+            if icon_button(ui, icons, "path.edit", t("pathbar.edit"), true, false).clicked() {
+                edit = true;
+            }
         });
-        if event.is_none() && row.inner.clicked() {
+        if event.is_none() && edit {
             self.start_editing(folder);
         }
         event
@@ -165,7 +209,7 @@ impl PathBar {
         event
     }
 
-    fn show_edit(&mut self, ui: &mut Ui) -> Option<PathBarEvent> {
+    fn show_edit(&mut self, ui: &mut Ui, icons: &mut IconManager) -> Option<PathBarEvent> {
         let mut text = self.editing.take()?;
         let mut keep = true;
         let mut event = None;
@@ -184,26 +228,68 @@ impl PathBar {
             })
             .map(|names| names.into_iter().map(str::to_owned).collect())
             .unwrap_or_default();
+        if self.pick.is_some_and(|p| p >= candidates.len()) {
+            self.pick = None;
+        }
+        // The arrows choose among the candidates and do not move the cursor.
+        if !candidates.is_empty() {
+            let (down, up) = ui.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                )
+            });
+            let last = candidates.len().min(MAX_CANDIDATES) - 1;
+            if down {
+                self.pick = Some(self.pick.map_or(0, |p| (p + 1).min(last)));
+            } else if up {
+                self.pick = self.pick.and_then(|p| p.checked_sub(1));
+            }
+        }
 
         let id = ui.id().with("pathbar-edit");
         // Tab and Escape belong to the field, not to the focus change.
         let filter = egui::EventFilter {
             tab: true,
             escape: true,
-            ..Default::default()
+            horizontal_arrows: true,
+            vertical_arrows: true,
         };
-        let output = egui::TextEdit::singleline(&mut text)
-            .id(id)
-            .hint_text(t("pathbar.hint"))
-            .desired_width(f32::INFINITY)
-            .event_filter(filter)
-            .show(ui);
-        let response = output.response;
+        let mut field = None;
+        ui.horizontal(|ui| {
+            let width =
+                (ui.available_width() - 2.0 * BUTTON - 2.0 * ui.spacing().item_spacing.x).max(40.0);
+            let output = egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .hint_text(t("pathbar.hint"))
+                .desired_width(width)
+                .frame(egui::Frame::NONE)
+                .event_filter(filter)
+                .show(ui);
+            field = Some(output.response);
+            if icon_button(ui, icons, "path.accept", t("pathbar.accept"), true, false).clicked() {
+                let path = PathBuf::from(text.trim());
+                if path.is_absolute() {
+                    event = Some(PathBarEvent::Go(path));
+                }
+                keep = false;
+            }
+            if icon_button(ui, icons, "close", t("pathbar.cancel"), true, false).clicked() {
+                keep = false;
+            }
+        });
+        let Some(response) = field else {
+            return event;
+        };
         if self.focus {
             response.request_focus();
             self.focus = false;
         }
 
+        let chosen = self
+            .pick
+            .and_then(|p| candidates.get(p))
+            .zip(typed.as_ref());
         // A single-line field gives up the focus on Enter, so Enter is seen as the loss of it.
         let (tab, enter, escape) = ui.input(|i| {
             (
@@ -213,13 +299,24 @@ impl PathBar {
             )
         });
         if response.lost_focus() && enter {
-            let path = PathBuf::from(text.trim());
-            if path.is_absolute() {
-                event = Some(PathBarEvent::Go(path));
+            if let Some((name, (dir, _))) = chosen {
+                // Enter on a candidate takes it and keeps typing.
+                text = format!("{}{}/", dir.display(), name);
+                self.pick = None;
+                self.focus = true;
+            } else {
+                let path = PathBuf::from(text.trim());
+                if path.is_absolute() {
+                    event = Some(PathBarEvent::Go(path));
+                }
+                keep = false;
             }
-            keep = false;
         } else if response.has_focus() && tab {
-            if let Some((dir, _)) = &typed {
+            if let Some((name, (dir, _))) = chosen {
+                text = format!("{}{}/", dir.display(), name);
+                self.pick = None;
+                self.focus = true;
+            } else if let Some((dir, _)) = &typed {
                 let names: Vec<&str> = candidates.iter().map(String::as_str).collect();
                 text = match names.as_slice() {
                     [only] => format!("{}{}/", dir.display(), only),
@@ -227,25 +324,46 @@ impl PathBar {
                 };
                 self.focus = true;
             }
-        } else if (response.has_focus() && escape) || response.lost_focus() {
+        } else if (response.has_focus() && escape) || (response.lost_focus() && !keep_focus(ui)) {
             keep = false;
         }
 
-        // The candidates under the field; a click takes one.
-        if let (true, Some((dir, _))) = (keep, &typed) {
-            for name in candidates.iter().take(12) {
-                if ui.selectable_label(false, name).clicked() {
-                    text = format!("{}{}/", dir.display(), name);
-                    self.focus = true;
-                }
-            }
+        // The candidates float under the field; a click takes one.
+        if let (true, Some((dir, _))) = (keep, &typed)
+            && !candidates.is_empty()
+        {
+            let at = response.rect.left_bottom() + vec2(0.0, 2.0);
+            let width = response.rect.width().max(200.0);
+            egui::Area::new(id.with("candidates"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(at)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(width);
+                        for (i, name) in candidates.iter().take(MAX_CANDIDATES).enumerate() {
+                            if ui.selectable_label(self.pick == Some(i), name).clicked() {
+                                text = format!("{}{}/", dir.display(), name);
+                                self.pick = None;
+                                self.focus = true;
+                            }
+                        }
+                    });
+                });
         }
 
         if keep {
             self.editing = Some(text);
+        } else {
+            self.pick = None;
         }
         event
     }
+}
+
+/// Whether the pointer is pressed on something that is not the field, so that clicking a
+/// candidate does not end the typing before the click is seen.
+fn keep_focus(ui: &Ui) -> bool {
+    ui.input(|i| i.pointer.any_down())
 }
 
 #[cfg(test)]
@@ -278,7 +396,9 @@ mod tests {
         let mut event = None;
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                event = event.take().or(bar.show(ui, folder));
+                event = event
+                    .take()
+                    .or(bar.show(ui, &mut IconManager::new(), folder));
             });
         });
         out.textures_delta.clear();
@@ -312,5 +432,29 @@ mod tests {
         assert!(!bar.is_editing());
         // The crumbs are drawn again without trouble.
         assert_eq!(frame(&ctx, &mut bar, folder, &[]), None);
+    }
+
+    #[test]
+    fn the_arrows_choose_a_candidate_and_enter_takes_it() {
+        let dir = std::env::temp_dir().join(format!("kit-pathbar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("alpha")).unwrap();
+        std::fs::create_dir_all(dir.join("beta")).unwrap();
+        let ctx = egui::Context::default();
+        let mut bar = PathBar::new(Arc::new(|| {}));
+        bar.start_editing(&dir);
+        // Until the folder has been read and the field has the focus.
+        for n in 0..200 {
+            frame(&ctx, &mut bar, &dir, &[]);
+            assert!(bar.is_editing(), "ended at frame {n}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        frame(&ctx, &mut bar, &dir, &[Key::ArrowDown]);
+        frame(&ctx, &mut bar, &dir, &[Key::ArrowDown]);
+        let event = frame(&ctx, &mut bar, &dir, &[Key::Enter]);
+        let expected = format!("{}/beta/", dir.display());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(event, None, "Enter on a candidate does not leave");
+        assert_eq!(bar.text(), Some(expected.as_str()));
     }
 }

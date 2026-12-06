@@ -50,5 +50,13 @@
   "table.type.broken_link": "Broken link",
   "table.loading": "Loading…",
   "table.empty": "This folder is empty.",
-  "table.failed": "This folder cannot be read."
+  "table.failed": "This folder cannot be read.",
+  "table.incomplete": "This folder is shown in part.",
+  "table.retry": "Try again",
+  "table.error.not_found": "It does not exist any more.",
+  "table.error.permission": "No permission.",
+  "table.error.timed_out": "The drive did not answer in time.",
+  "table.error.rejected": "The drive is busy with other requests.",
+  "table.error.failed": "{text}",
+  "table.error.internal": "Internal error."
 }

@@ -5,14 +5,14 @@ kit-commands 0.1.0 9d3a6e4256c54a6b
 kit-explorer 0.1.0 8bbbcf8143b0d219
 kit-explorer-view 0.1.0 fe46cb4768dfc8c0
 kit-fileops 0.2.0 31f651f9dd8d16b8
-kit-fileview 0.5.0 d45aa9b0ce50aaf9
+kit-fileview 0.7.0 2a95d45284e9d625
 kit-fs 0.5.0 946606a52ca772f8
 kit-i18n 0.1.0 7b97203b6403e04a
-kit-icons 0.2.0 9f9e0fa14f4d6e30
+kit-icons 0.3.0 066e13a7d49dd5cb
 kit-jsonc 0.1.0 fc1600962b257396
 kit-keymap 0.1.0 baec0f5d8943566a
 kit-layout 0.1.0 80ca48968237542c
-kit-pathbar 0.1.0 0aa16613551885a7
+kit-pathbar 0.2.0 182fb5f7b2be632f
 kit-session 0.2.0 f6350556d409e051
 kit-settings 0.2.0 0a5327e73ee81963
 kit-shell 0.2.0 96dd059f7071c097

@@ -5,5 +5,7 @@
   "pathbar.no_folders": "Keine Unterordner",
   "pathbar.failed": "Nicht lesbar",
   "pathbar.edit": "Pfad eingeben",
+  "pathbar.accept": "Zu diesem Pfad gehen",
+  "pathbar.cancel": "Abbrechen",
   "pathbar.hint": "Pfad"
 }

@@ -9,11 +9,10 @@ use std::path::PathBuf;
 
 use kit_app::egui::{self, Align2, Color32, FontId, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use kit_app::t;
-use kit_fs::{
-    EntryId, FileIcon, FolderTree, Fs, Kind, Link, Row, Sort, SortKey, Status, file_icon,
-};
+use kit_fs::{EntryId, FileIcon, FolderTree, Fs, Kind, Link, Row, Sort, SortKey, file_icon};
 use kit_icons::IconManager;
 
+use crate::chrome;
 use crate::format::{date_text, kind_text, size_text};
 use crate::selection::{Mods, Selection, TypeAhead};
 use crate::view::{CHEVRON, ICON, INDENT, PAD, mark, paint_icon_scaled, tone_color};
@@ -30,7 +29,8 @@ pub enum Column {
 impl Column {
     pub const ALL: [Column; 4] = [Column::Name, Column::Size, Column::Kind, Column::Modified];
 
-    fn key(self) -> SortKey {
+    /// The sort order this column stands for.
+    pub fn key(self) -> SortKey {
         match self {
             Column::Name => SortKey::Name,
             Column::Size => SortKey::Size,
@@ -39,7 +39,8 @@ impl Column {
         }
     }
 
-    fn title(self) -> &'static str {
+    /// The catalog key of the title.
+    pub fn title(self) -> &'static str {
         match self {
             Column::Name => "table.name",
             Column::Size => "table.size",
@@ -76,6 +77,8 @@ pub enum TableEvent {
     Selected,
     /// A column header was clicked.
     Sorted(Sort),
+    /// The user asks to read the folder again (the button of the banner).
+    Retry,
 }
 
 /// A press that may become a click, a drag of entries or a rubber band.
@@ -235,6 +238,9 @@ impl TableState {
             self.selection.retain(&ids);
         }
 
+        if chrome::banner(ui, tree) {
+            events.push(TableEvent::Retry);
+        }
         let header_height = (ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(24.0);
         let widths = self.widths(ui.available_width());
         self.header(ui, tree, header_height, &widths, &mut events);
@@ -318,18 +324,7 @@ impl TableState {
         self.last_row_height = row_height;
 
         if rows.is_empty() {
-            let key = match tree.status(tree.root()) {
-                Status::Loading => "table.loading",
-                Status::Failed => "table.failed",
-                Status::Incomplete | Status::Ready => "table.empty",
-            };
-            ui.painter().text(
-                view.center_top() + vec2(0.0, 24.0),
-                Align2::CENTER_TOP,
-                t(key),
-                FontId::proportional(14.0),
-                ui.visuals().weak_text_color(),
-            );
+            chrome::empty_state(ui, view, tree);
         }
 
         let rows_len = rows.len();
@@ -345,6 +340,18 @@ impl TableState {
             self.keys(ui, tree, &geometry, &mut events);
         }
         self.paint_band(ui, &geometry);
+        if response.hovered()
+            && self.band.is_none()
+            && !response.dragged()
+            && let Some(p) = ui
+                .input(|i| i.pointer.hover_pos())
+                .filter(|p| view.contains(*p))
+            && let Some(row) = geometry.row_at(p).and_then(|i| tree.rows_cached().get(i))
+        {
+            response
+                .clone()
+                .on_hover_ui_at_pointer(|ui| chrome::row_tip(ui, row));
+        }
         events
     }
 
@@ -498,6 +505,8 @@ impl TableState {
                 visuals.widgets.inactive.bg_fill
             };
             painter.rect_filled(rect, 0.0, fill);
+        } else if chrome::pointer_over(ui, rect) {
+            painter.rect_filled(rect, 0.0, chrome::hover_fill(ui));
         }
         if self.focused && self.selection.focus() == Some(row.id) {
             painter.rect_stroke(
@@ -931,14 +940,14 @@ impl Hit {
     }
 }
 
-fn mods_of(m: Modifiers) -> Mods {
+pub(crate) fn mods_of(m: Modifiers) -> Mods {
     Mods {
         ctrl: m.command,
         shift: m.shift,
     }
 }
 
-fn open_event(is_dir: bool, path: PathBuf) -> TableEvent {
+pub(crate) fn open_event(is_dir: bool, path: PathBuf) -> TableEvent {
     if is_dir {
         TableEvent::Enter(path)
     } else {

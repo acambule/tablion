@@ -6,14 +6,15 @@ use std::time::Duration;
 
 use kit_app::menu::{Menu, MenuItem};
 use kit_app::{
-    Application, Catalogs, CommandDef, Container, Context, PanelId, PanelKind, PanelSpec, eframe,
-    egui, tf,
+    Application, Catalogs, CommandDef, Container, Context, PanelId, PanelKind, PanelSpec,
+    StatusItem, StatusItems, StatusSide, eframe, egui, t, tf,
 };
 use kit_fileops::FsError;
+use kit_fs::{Sort, SortKey, Status};
 use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
 use serde_json::{Value, json};
 
-use crate::pane::{Pane, PaneEvent};
+use crate::pane::{Pane, PaneEvent, ViewMode};
 
 /// The one tab with files until groups and tabs exist (phase 3).
 const FILES: &str = "files";
@@ -24,10 +25,22 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("nav.up", "view"),
     CommandDef::new("view.refresh", "view"),
     CommandDef::new("view.hidden", "view").toggle(),
+    CommandDef::new("view.details", "view").toggle(),
+    CommandDef::new("view.icons", "view").toggle(),
+    CommandDef::new("view.compact", "view").toggle(),
     CommandDef::new("nav.location", "view"),
     CommandDef::new("view.zoomIn", "view"),
     CommandDef::new("view.zoomOut", "view"),
     CommandDef::new("view.zoomReset", "view"),
+    CommandDef::new("view.sortName", "view").toggle(),
+    CommandDef::new("view.sortSize", "view").toggle(),
+    CommandDef::new("view.sortKind", "view").toggle(),
+    CommandDef::new("view.sortModified", "view").toggle(),
+    CommandDef::new("view.sortDescending", "view").toggle(),
+    CommandDef::new("view.columnSize", "view").toggle(),
+    CommandDef::new("view.columnKind", "view").toggle(),
+    CommandDef::new("view.columnModified", "view").toggle(),
+    CommandDef::new("view.reset", "view"),
 ];
 
 const KEYS: &str = r#"[
@@ -37,15 +50,15 @@ const KEYS: &str = r#"[
   { "key": "backspace", "command": "nav.back", "when": "filesFocus" },
   { "key": "f5",        "command": "view.refresh" },
   { "key": "ctrl+h",    "command": "view.hidden" },
+  { "key": "ctrl+1",    "command": "view.details" },
+  { "key": "ctrl+2",    "command": "view.icons" },
+  { "key": "ctrl+3",    "command": "view.compact" },
   { "key": "ctrl+l",    "command": "nav.location" },
   { "key": "ctrl+plus", "command": "view.zoomIn" },
   { "key": "ctrl+=",    "command": "view.zoomIn" },
   { "key": "ctrl+minus","command": "view.zoomOut" },
   { "key": "ctrl+0",    "command": "view.zoomReset" }
 ]"#;
-
-/// What one step of the zoom commands changes.
-const ZOOM_STEP: f32 = 1.1;
 
 /// Events handled per frame at most, so that a flood of reports cannot stall the window.
 const EVENTS_PER_FRAME: usize = 200;
@@ -69,6 +82,9 @@ pub struct Tablion {
     restored: Option<PathBuf>,
     restored_hidden: bool,
     restored_zoom: Option<f32>,
+    restored_view: Option<ViewMode>,
+    restored_sort: Option<Sort>,
+    restored_columns: Vec<String>,
 }
 
 impl Default for Tablion {
@@ -90,6 +106,9 @@ impl Default for Tablion {
             restored: None,
             restored_hidden: false,
             restored_zoom: None,
+            restored_view: None,
+            restored_sort: None,
+            restored_columns: Vec::new(),
         }
     }
 }
@@ -139,6 +158,19 @@ impl Tablion {
             if self.restored_hidden {
                 pane.toggle_hidden();
             }
+            if let Some(view) = self.restored_view {
+                pane.set_view(view);
+            }
+            if let Some(sort) = self.restored_sort {
+                pane.set_sort(sort);
+            }
+            pane.hide_columns(
+                &self
+                    .restored_columns
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            );
             if let Some(zoom) = self.restored_zoom {
                 pane.set_zoom(zoom);
             }
@@ -195,9 +227,25 @@ impl Application for Tablion {
                 MenuItem::Command("view.hidden"),
                 MenuItem::Command("view.refresh"),
                 MenuItem::Separator,
+                MenuItem::Command("view.details"),
+                MenuItem::Command("view.icons"),
+                MenuItem::Command("view.compact"),
+                MenuItem::Separator,
                 MenuItem::Command("view.zoomIn"),
                 MenuItem::Command("view.zoomOut"),
                 MenuItem::Command("view.zoomReset"),
+                MenuItem::Separator,
+                MenuItem::Command("view.sortName"),
+                MenuItem::Command("view.sortSize"),
+                MenuItem::Command("view.sortKind"),
+                MenuItem::Command("view.sortModified"),
+                MenuItem::Command("view.sortDescending"),
+                MenuItem::Separator,
+                MenuItem::Command("view.columnSize"),
+                MenuItem::Command("view.columnKind"),
+                MenuItem::Command("view.columnModified"),
+                MenuItem::Separator,
+                MenuItem::Command("view.reset"),
             ]);
         }
     }
@@ -210,7 +258,7 @@ impl Application for Tablion {
         }]
     }
 
-    fn panel_ui(&mut self, panel: &PanelId, ui: &mut egui::Ui, _cx: &mut Context<'_>) {
+    fn panel_ui(&mut self, panel: &PanelId, ui: &mut egui::Ui, cx: &mut Context<'_>) {
         if panel.0 != FILES {
             return;
         }
@@ -218,6 +266,7 @@ impl Application for Tablion {
         for event in events {
             match event {
                 PaneEvent::Open(path) => self.open(path),
+                PaneEvent::Command(command) => cx.command(command),
             }
         }
     }
@@ -232,7 +281,7 @@ impl Application for Tablion {
     }
 
     fn key_context(&self) -> &'static [&'static str] {
-        if self.pane.as_ref().is_some_and(|p| p.table.focused) {
+        if self.pane.as_ref().is_some_and(|p| p.focused()) {
             &["filesFocus"]
         } else {
             &[]
@@ -240,39 +289,103 @@ impl Application for Tablion {
     }
 
     fn enabled(&self, command: &str) -> Option<bool> {
-        let pane = self.pane.as_ref();
-        match command {
-            "nav.back" => Some(pane.is_some_and(Pane::can_back)),
-            "nav.forward" => Some(pane.is_some_and(Pane::can_forward)),
-            "nav.up" => Some(pane.is_some_and(Pane::can_up)),
-            "nav.location" | "view.refresh" | "view.hidden" | "view.zoomIn" | "view.zoomOut"
-            | "view.zoomReset" => Some(pane.is_some()),
-            _ => None,
+        if !COMMANDS.iter().any(|c| c.id == command) {
+            return None;
         }
+        let pane = self.pane.as_ref();
+        Some(pane.is_some_and(|p| p.enabled(command).unwrap_or(true)))
     }
 
     fn checked(&self, command: &str) -> Option<bool> {
-        (command == "view.hidden").then(|| self.pane.as_ref().is_some_and(Pane::show_hidden))
+        self.pane.as_ref()?.checked(command)
     }
 
     fn run(&mut self, command: &str, cx: &mut Context<'_>) -> bool {
         let Some(pane) = self.pane.as_mut() else {
             return false;
         };
-        match command {
-            "nav.back" => pane.back(),
-            "nav.forward" => pane.forward(),
-            "nav.up" => pane.up(),
-            "view.refresh" => pane.refresh(),
-            "view.hidden" => pane.toggle_hidden(),
-            "nav.location" => pane.edit_location(),
-            "view.zoomIn" => pane.set_zoom(pane.zoom() * ZOOM_STEP),
-            "view.zoomOut" => pane.set_zoom(pane.zoom() / ZOOM_STEP),
-            "view.zoomReset" => pane.set_zoom(1.0),
-            _ => return false,
+        if !pane.run(command) {
+            return false;
         }
         cx.show_panel(FILES);
         true
+    }
+
+    fn status_items(&self, items: &mut StatusItems) {
+        let Some(pane) = self.pane.as_ref() else {
+            return;
+        };
+        let s = pane.summary();
+        let count = s.entries.to_string();
+        let text = if s.selected == 0 {
+            let key = if s.entries == 1 {
+                "status.files.one"
+            } else {
+                "status.files.other"
+            };
+            tf(key, &[("count", &count)])
+        } else {
+            let selected = s.selected.to_string();
+            let mut text = tf(
+                "status.files.selected",
+                &[("selected", &selected), ("count", &count)],
+            );
+            if s.bytes > 0 {
+                text = format!("{text} · {}", kit_fileview::size_text(s.bytes));
+            }
+            text
+        };
+        items.set(
+            StatusItem::new("files.count", StatusSide::Left)
+                .order(-50)
+                .text(text),
+        );
+        let state = match s.state {
+            Status::Loading => Some("status.files.loading"),
+            Status::Incomplete => Some("status.files.incomplete"),
+            Status::Failed => Some("status.files.failed"),
+            Status::Ready => None,
+        };
+        if let Some(key) = state {
+            items.set(
+                StatusItem::new("files.state", StatusSide::Left)
+                    .order(-40)
+                    .text(t(key))
+                    .important(true),
+            );
+        }
+        let percent = format!("{} %", (s.zoom * 100.0).round() as i32);
+        for (id, order, text, tip, command) in [
+            (
+                "files.zoomOut",
+                -3,
+                "−".to_owned(),
+                "command.view.zoomOut",
+                "view.zoomOut",
+            ),
+            (
+                "files.zoom",
+                -2,
+                percent,
+                "command.view.zoomReset",
+                "view.zoomReset",
+            ),
+            (
+                "files.zoomIn",
+                -1,
+                "+".to_owned(),
+                "command.view.zoomIn",
+                "view.zoomIn",
+            ),
+        ] {
+            items.set(
+                StatusItem::new(id, StatusSide::Right)
+                    .order(order)
+                    .text(text)
+                    .tooltip(t(tip))
+                    .command(command),
+            );
+        }
     }
 
     fn start(&mut self, cc: &eframe::CreationContext<'_>) {
@@ -292,7 +405,9 @@ impl Application for Tablion {
 
     fn save_state(&self) -> Option<Value> {
         let pane = self.pane.as_ref()?;
-        Some(json!({ "folder": pane.folder(), "hidden": pane.show_hidden(), "zoom": pane.zoom() }))
+        Some(
+            json!({ "folder": pane.folder(), "hidden": pane.show_hidden(), "zoom": pane.zoom(), "view": pane.view().name(), "columns": pane.hidden_columns(), "sort": sort_state(pane.sort()) }),
+        )
     }
 
     fn restore_state(&mut self, state: &Value) {
@@ -301,6 +416,21 @@ impl Application for Tablion {
             .and_then(Value::as_str)
             .map(PathBuf::from);
         self.restored_zoom = state.get("zoom").and_then(Value::as_f64).map(|z| z as f32);
+        self.restored_sort = state.get("sort").and_then(read_sort);
+        self.restored_columns = state
+            .get("columns")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.restored_view = state
+            .get("view")
+            .and_then(Value::as_str)
+            .and_then(ViewMode::from_name);
         self.restored_hidden = state
             .get("hidden")
             .and_then(Value::as_bool)
@@ -313,4 +443,27 @@ impl Application for Tablion {
             tracing::warn!("{alive} background threads did not stop and are left behind");
         }
     }
+}
+
+/// A sort order as kept in the session.
+fn sort_state(sort: Sort) -> Value {
+    let key = match sort.key {
+        SortKey::Name => "name",
+        SortKey::Size => "size",
+        SortKey::Kind => "kind",
+        SortKey::Modified => "modified",
+    };
+    json!({ "key": key, "descending": sort.descending })
+}
+
+fn read_sort(value: &Value) -> Option<Sort> {
+    let key = match value.get("key")?.as_str()? {
+        "name" => SortKey::Name,
+        "size" => SortKey::Size,
+        "kind" => SortKey::Kind,
+        "modified" => SortKey::Modified,
+        _ => return None,
+    };
+    let descending = value.get("descending")?.as_bool()?;
+    Some(Sort { key, descending })
 }

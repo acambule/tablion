@@ -193,9 +193,12 @@ fn a_copied_crate_goes_without_force_and_a_changed_one_does_not() {
     )
     .unwrap();
     change(&s.project, "kit-fileview", "src/mine.rs", "// mine\n");
-    assert!(s.run(&["remove", "kit-fileview", "kit-fs"]).is_err());
+    assert!(
+        s.run(&["remove", "kit-fileview", "kit-fs", "kit-pathbar"])
+            .is_err()
+    );
     assert!(s.project.join("kit/kit-fs").is_dir());
-    s.run(&["remove", "kit-fileview", "kit-fs", "--force"])
+    s.run(&["remove", "kit-fileview", "kit-fs", "kit-pathbar", "--force"])
         .unwrap();
     assert!(!s.project.join("kit/kit-fs").exists());
     assert!(!read_lock(&s.project).contains_key("kit-fs"));
