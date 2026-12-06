@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+pub mod engine;
+
 /// Longest name of a file or folder in bytes.
 const MAX_NAME: usize = 255;
 
