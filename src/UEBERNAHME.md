@@ -105,8 +105,9 @@ In der Anwendung:
 ```sh
 cargo xtask kit status                         # Versionen vergleichen
 cargo xtask kit update                         # alles Veraltete holen
-cargo xtask kit update kit-explorer-view       # eine Crate samt dem, was sie braucht
+cargo xtask kit update kit-fileview            # eine Crate samt dem, was sie braucht
 cargo xtask kit add kit-neues                  # eine Crate holen, die noch fehlt
+cargo xtask kit remove kit-altes               # eine überholte Crate entfernen (Umbenennung in der Bibliothek)
 cargo test --workspace
 ```
 
@@ -115,6 +116,7 @@ cargo test --workspace
 | up to date | gleich wie in der Bibliothek |
 | newer version in the library | kann geholt werden |
 | not in this project | mit `kit add` holen, dann in `app/Cargo.toml` eintragen |
+| only in this project | die Bibliothek hat sie nicht (mehr), etwa nach einer Umbenennung; mit `kit remove` entfernen |
 | changed in this project | in der Anwendung geändert; wird nicht überschrieben |
 | this project has a newer version | wird nicht überschrieben |
 | differs although the version is the same | in der Bibliothek wurde vergessen, die Version zu erhöhen |

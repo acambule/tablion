@@ -222,7 +222,7 @@ fn table(rows: &[Row]) -> String {
         let state = match row.state {
             State::Same => "up to date",
             State::Available => "not in this project (kit add)",
-            State::OnlyHere => "only in this project",
+            State::OnlyHere => "only in this project (kit remove, if it is obsolete)",
             State::Newer => "newer version in the library",
             State::Older => "this project has a newer version",
             State::ChangedWithoutVersion => "differs although the version is the same",
@@ -361,6 +361,57 @@ fn update(root: &Path, library: &Path, names: &[String], force: bool) -> Result<
     Ok(out)
 }
 
+/// Takes crates out of the project that it no longer wants, for example one that the library
+/// has renamed. Only a crate that was copied from the library and was not changed since goes,
+/// and only if no other crate and no manifest of the project still uses it.
+fn remove(root: &Path, names: &[String], force: bool) -> Result<String, String> {
+    if names.is_empty() {
+        return Err(format!("name the crates to remove\n{USAGE}"));
+    }
+    if !root.join(LOCK).is_file() {
+        return Err(format!(
+            "{LOCK} is missing: this is not a project made from the crate library"
+        ));
+    }
+    let (here, mut lock) = (scan(root)?, read_lock(root));
+    let gone: BTreeSet<&String> = names.iter().collect();
+    let mut problems = Vec::new();
+    for name in &gone {
+        let Some(found) = here.get(*name) else {
+            problems.push(format!("{name}: no such crate in kit/"));
+            continue;
+        };
+        if !force && lock.get(*name).is_none_or(|(_, hash)| *hash != found.hash) {
+            problems.push(format!(
+                "{name}: changed in this project, or not copied from the library (use --force)"
+            ));
+        }
+        for (other, c) in &here {
+            if !gone.contains(other) && c.needs.contains(name) {
+                problems.push(format!("{name}: {other} needs it"));
+            }
+        }
+        for manifest in ["app/Cargo.toml", "xtask/Cargo.toml"] {
+            let text = std::fs::read_to_string(root.join(manifest)).unwrap_or_default();
+            if text.contains(&format!("kit/{name}\"")) {
+                problems.push(format!("{name}: {manifest} uses it"));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(format!("nothing was removed:\n{}", problems.join("\n")));
+    }
+    let mut out = String::new();
+    for name in gone {
+        let dir = root.join("kit").join(name);
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        lock.remove(name);
+        out.push_str(&format!("removed {name}\n"));
+    }
+    write_lock(root, &lock)?;
+    Ok(out)
+}
+
 /// Where the library lies: the argument, else `KIT_LIBRARY`, else what was noted.
 fn locate(root: &Path, given: Option<String>) -> Result<PathBuf, String> {
     let noted = || {
@@ -393,7 +444,7 @@ pub fn remember(root: &Path, library: &Path) -> Result<(), String> {
     write(&root.join(PLACE), &format!("{}\n", library.display()))
 }
 
-/// `cargo xtask kit status|add|update`.
+/// `cargo xtask kit status|add|update|remove`.
 pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
     let mut library = None;
     let mut force = false;
@@ -416,6 +467,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<String, String> {
     let Some((action, names)) = words.split_first() else {
         return Err(USAGE.to_owned());
     };
+    // Removing needs no library: it only looks at the project.
+    if action == "remove" {
+        return remove(root, names, force);
+    }
     let library = locate(root, library)?;
     match action.as_str() {
         "status" => Ok(format!(

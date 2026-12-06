@@ -75,11 +75,7 @@ fn set_version(root: &Path, name: &str, version: &str) {
 fn every_crate_of_the_template_has_a_version_of_its_own() {
     let crates = scan(template()).unwrap();
     assert!(crates.len() > 10);
-    assert!(
-        crates["kit-explorer-view"]
-            .needs
-            .contains(&"kit-explorer".to_owned())
-    );
+    assert!(crates["kit-fileview"].needs.contains(&"kit-fs".to_owned()));
 }
 
 #[test]
@@ -152,4 +148,58 @@ fn the_library_does_not_update_itself() {
     let args: Vec<String> = ["status", "--library", &library].map(String::from).to_vec();
     assert!(run(&s.library, &args).is_err());
     assert!(!s.library.join(PLACE).exists());
+}
+
+#[test]
+fn an_obsolete_crate_can_be_removed_but_only_when_nothing_needs_it() {
+    let s = Setup::new("remove");
+    // Something else needs it, and the application uses it.
+    let err = s.run(&["remove", "kit-fs"]).unwrap_err();
+    assert!(err.contains("kit-fileview needs it"), "{err}");
+    let err = s.run(&["remove", "kit-fileview"]).unwrap_err();
+    assert!(err.contains("app/Cargo.toml uses it"), "{err}");
+    assert!(s.project.join("kit/kit-fs").is_dir());
+    // An unknown name or a path is no crate.
+    assert!(s.run(&["remove", "kit-nothing"]).is_err());
+    assert!(s.run(&["remove", "../app"]).is_err());
+    assert!(s.run(&["remove"]).is_err());
+
+    // A crate of its own that the library does not have (as after a rename in the library).
+    let old = s.project.join("kit/kit-old");
+    std::fs::create_dir_all(&old).unwrap();
+    write(
+        &old.join("Cargo.toml"),
+        "[package]\nname = \"kit-old\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    // Not noted in kit.lock: nobody knows if it was changed, so it needs --force.
+    assert_eq!(s.state("kit-old"), State::OnlyHere);
+    assert!(s.run(&["remove", "kit-old"]).is_err());
+    assert!(old.is_dir());
+    let out = s.run(&["remove", "kit-old", "--force"]).unwrap();
+    assert!(out.contains("removed kit-old"), "{out}");
+    assert!(!old.exists());
+    assert!(!read_lock(&s.project).contains_key("kit-old"));
+}
+
+#[test]
+fn a_copied_crate_goes_without_force_and_a_changed_one_does_not() {
+    let s = Setup::new("remove-copied");
+    // Both at once: the pair is not needed by anyone outside of it. The application's manifest
+    // is taken out of the way so that only the crates matter.
+    write(
+        &s.project.join("app/Cargo.toml"),
+        "[package]\nname = \"app\"\n",
+    )
+    .unwrap();
+    change(&s.project, "kit-fileview", "src/mine.rs", "// mine\n");
+    assert!(s.run(&["remove", "kit-fileview", "kit-fs"]).is_err());
+    assert!(s.project.join("kit/kit-fs").is_dir());
+    s.run(&["remove", "kit-fileview", "kit-fs", "--force"])
+        .unwrap();
+    assert!(!s.project.join("kit/kit-fs").exists());
+    assert!(!read_lock(&s.project).contains_key("kit-fs"));
+    // An unchanged copy goes by itself.
+    s.run(&["remove", "kit-terminal-view"]).unwrap();
+    assert!(!s.project.join("kit/kit-terminal-view").exists());
 }

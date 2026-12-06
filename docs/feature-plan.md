@@ -126,6 +126,9 @@ Der Workspace liegt in `src/`. Alle Pfade in diesen Dokumenten, die mit `app/`, 
 - Versteckte Dateien (Strg+H), Zoom (Strg+Mausrad, 50–300 %), F5.
 - Navigation: Zurück, Auf; `kit-pathbar` vollständig.
 - Datei öffnen mit Standardprogramm.
+- Beobachtung per inotify in `kit-fs` (Architektur, Abschnitt Beobachtung). Vor der Aufnahme der Abhängigkeit (`inotify`, sonst `notify`) `cargo deny check licenses bans sources` ausführen. Der Sekundentakt der Seitenleiste entfällt dann für beobachtbare Ordner.
+
+**Stand (06.12.2026):** `kit-fs` 0.2 (asynchron, Momentaufnahmen, `EntryId`, Lane je Einhängepunkt), `kit-fileops` 0.1 (nur die Operationen der IDE-Seitenleiste, wird in Phase 4 zur Engine) und `kit-fileview` 0.2 (Baum der Seitenleiste auf dem neuen Kern) stehen. Offen: Tabellenansicht, Pathbar, Beobachtung, Schriften-Rückfall, Öffnen, Prüfung mit einem echten hängenden Laufwerk.
 
 **Fertig, wenn** ein Ordner mit 100 000 Einträgen flüssig bleibt und ein hängendes Test-Laufwerk die Oberfläche nicht blockiert.
 

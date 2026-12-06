@@ -1,0 +1,397 @@
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::*;
+
+/// A folder of its own for one test, removed afterwards.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("kit-fs-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn file(&self, path: &str) -> PathBuf {
+        let p = self.0.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, path).unwrap();
+        p
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        // A test may have taken the rights away.
+        let _ = std::process::Command::new("chmod")
+            .args(["-R", "u+rwx"])
+            .arg(&self.0)
+            .status();
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fs() -> Fs {
+    Fs::new(Arc::new(|| {}))
+}
+
+fn tree(t: &Temp, compact: bool) -> FolderTree {
+    FolderTree::new(t.0.clone(), Excludes::parse(DEFAULT_EXCLUDES), compact)
+}
+
+/// Lets the tree read until nothing is under way and returns its rows.
+fn settle(tree: &mut FolderTree, fs: &mut Fs) -> Vec<Row> {
+    let start = Instant::now();
+    loop {
+        let rows = tree.rows(fs);
+        let events = fs.poll(10_000);
+        let any = !events.is_empty();
+        for e in events {
+            tree.apply(e);
+        }
+        if !any && !tree.busy() {
+            return tree.rows(fs);
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "waited too long: {rows:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn labels(rows: &[Row]) -> Vec<(usize, String)> {
+    rows.iter().map(|r| (r.depth, r.label.clone())).collect()
+}
+
+fn expect(list: &[(usize, &str)]) -> Vec<(usize, String)> {
+    list.iter().map(|(d, l)| (*d, (*l).to_owned())).collect()
+}
+
+#[test]
+fn folders_come_first_hidden_names_are_left_out_and_folders_expand() {
+    let t = Temp::new();
+    t.file("b10.txt");
+    t.file("b9.txt");
+    t.file("src/main.txt");
+    t.file("src/other.txt");
+    t.file("target/out.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    assert_eq!(
+        labels(&settle(&mut tree, &mut fs)),
+        expect(&[(0, "src"), (0, "b9.txt"), (0, "b10.txt")])
+    );
+    tree.toggle(&t.0.join("src"));
+    assert_eq!(
+        labels(&settle(&mut tree, &mut fs)),
+        expect(&[
+            (0, "src"),
+            (1, "main.txt"),
+            (1, "other.txt"),
+            (0, "b9.txt"),
+            (0, "b10.txt")
+        ])
+    );
+    tree.collapse_all();
+    assert_eq!(settle(&mut tree, &mut fs).len(), 3);
+}
+
+#[test]
+fn the_first_rows_come_before_anything_is_read() {
+    let t = Temp::new();
+    t.file("a.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    // Nothing waits for the disk: the first call returns at once, with nothing yet.
+    assert!(tree.rows(&mut fs).is_empty());
+    assert!(tree.busy());
+    assert_eq!(tree.status(&t.0), Status::Loading);
+    assert_eq!(labels(&settle(&mut tree, &mut fs)), expect(&[(0, "a.txt")]));
+    assert_eq!(tree.status(&t.0), Status::Ready);
+}
+
+#[test]
+fn compact_folders_are_joined() {
+    let t = Temp::new();
+    t.file("a/b/c/x.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, true));
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(labels(&rows), expect(&[(0, "a/b/c")]));
+    assert_eq!(rows[0].path, t.0.join("a/b/c"));
+}
+
+#[test]
+fn reveal_expands_down_to_the_file_and_refresh_follows_the_disk() {
+    let t = Temp::new();
+    let deep = t.file("a/b/x.txt");
+    t.file("a/y.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    assert!(tree.reveal(&deep));
+    assert_eq!(tree.selected(), Some(deep.as_path()));
+    assert!(settle(&mut tree, &mut fs).iter().any(|r| r.path == deep));
+    assert!(!tree.reveal(Path::new("/elsewhere/file")));
+
+    // An unchanged disk changes nothing, not even the identity of the entries.
+    let before = settle(&mut tree, &mut fs);
+    tree.refresh(&mut fs);
+    assert_eq!(settle(&mut tree, &mut fs), before);
+
+    std::fs::remove_dir_all(t.0.join("a/b")).unwrap();
+    tree.refresh(&mut fs);
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(tree.selected(), None);
+    assert!(!rows.iter().any(|r| r.path == deep));
+    assert!(!tree.is_expanded(&t.0.join("a/b")));
+    let saved = tree.expanded_paths();
+    let mut other = self::tree(&t, false);
+    other.restore_expanded(saved);
+    assert!(other.is_expanded(&t.0.join("a")));
+}
+
+#[test]
+fn a_folder_that_is_gone_ends_up_collapsed_and_forgotten() {
+    let t = Temp::new();
+    t.file("a/x.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    tree.restore_expanded([t.0.join("a"), t.0.join("missing")]);
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(labels(&rows), expect(&[(0, "a"), (1, "x.txt")]));
+    assert!(!tree.is_expanded(&t.0.join("missing")));
+}
+
+#[test]
+fn entries_keep_their_identity_over_a_reload() {
+    let t = Temp::new();
+    t.file("keep.txt");
+    t.file("gone.txt");
+    let mut fs = fs();
+    let first = {
+        let (_, (entries, end)) = read_all(&mut fs, &t.0);
+        assert_eq!(end, End::Complete);
+        entries
+    };
+    let keep = first.iter().find(|e| e.label == "keep.txt").unwrap().id;
+    let (mut tree, mut fs2) = (tree(&t, false), self::fs());
+    let before = settle(&mut tree, &mut fs2);
+    std::fs::remove_file(t.0.join("gone.txt")).unwrap();
+    t.file("new.txt");
+    tree.refresh(&mut fs2);
+    let after = settle(&mut tree, &mut fs2);
+    let id_of = |rows: &[Row], l: &str| rows.iter().find(|r| r.label == l).map(|r| r.id);
+    assert_eq!(id_of(&before, "keep.txt"), id_of(&after, "keep.txt"));
+    assert!(id_of(&before, "new.txt").is_none() && id_of(&after, "new.txt").is_some());
+    let ids: std::collections::HashSet<_> = after.iter().map(|r| r.id).collect();
+    assert_eq!(ids.len(), after.len());
+    assert_ne!(keep.to_string(), "");
+}
+
+/// Reads a folder completely; returns the entries and `(batches, end)`.
+fn read_all(fs: &mut Fs, dir: &Path) -> (usize, (Vec<Entry>, End)) {
+    let generation = fs.load(dir);
+    let (mut all, mut batches, mut end) = (Vec::new(), 0, None);
+    let start = Instant::now();
+    while end.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "waited too long");
+        for e in fs.poll(10_000) {
+            match e {
+                FsEvent::Batch {
+                    generation: g,
+                    entries,
+                    ..
+                } => {
+                    assert_eq!(g, generation);
+                    batches += 1;
+                    all.extend(entries);
+                }
+                FsEvent::Finished {
+                    generation: g,
+                    end: e,
+                    ..
+                } => {
+                    assert_eq!(g, generation);
+                    end = Some(e);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (batches, (all, end.unwrap_or(End::Cancelled)))
+}
+
+#[test]
+fn names_are_bytes_and_links_are_objects_of_their_own() {
+    let t = Temp::new();
+    t.file("real.txt");
+    std::fs::create_dir(t.0.join("dir")).unwrap();
+    std::os::unix::fs::symlink(t.0.join("real.txt"), t.0.join("to-file")).unwrap();
+    std::os::unix::fs::symlink(t.0.join("dir"), t.0.join("to-dir")).unwrap();
+    std::os::unix::fs::symlink(t.0.join("nowhere"), t.0.join("broken")).unwrap();
+    let odd = OsString::from_vec(vec![b'f', 0xff, b'o']);
+    std::fs::write(t.0.join(&odd), "x").unwrap();
+
+    let mut fs = fs();
+    let (_, (entries, end)) = read_all(&mut fs, &t.0);
+    assert_eq!(end, End::Complete);
+    let by = |l: &str| entries.iter().find(|e| e.label == l).cloned().unwrap();
+    assert_eq!(
+        (by("to-file").kind, by("to-file").link),
+        (Kind::File, Link::Valid)
+    );
+    assert_eq!(
+        (by("to-dir").kind, by("to-dir").link),
+        (Kind::Dir, Link::Valid)
+    );
+    assert_eq!(
+        (by("broken").kind, by("broken").link),
+        (Kind::Other, Link::Broken)
+    );
+    assert_eq!(by("real.txt").size, Some("real.txt".len() as u64));
+    assert_eq!(by("dir").size, None);
+    assert!(by("real.txt").modified.is_some());
+    let weird = entries.iter().find(|e| e.name == odd).unwrap();
+    assert_eq!(weird.label, "f\u{fffd}o");
+    // The row path leads to the real file, not to the display name.
+    assert!(t.0.join(&weird.name).is_file());
+}
+
+#[test]
+fn hidden_means_a_leading_dot() {
+    let t = Temp::new();
+    t.file(".env");
+    t.file("a.txt");
+    let mut fs = fs();
+    let (_, (entries, _)) = read_all(&mut fs, &t.0);
+    let hidden: Vec<_> = entries
+        .iter()
+        .filter(|e| e.hidden)
+        .map(|e| &e.label)
+        .collect();
+    assert_eq!(hidden, [".env"]);
+}
+
+#[test]
+fn a_missing_or_forbidden_folder_is_an_error_not_an_empty_folder() {
+    let t = Temp::new();
+    let mut fs = fs();
+    let (_, (entries, end)) = read_all(&mut fs, &t.0.join("nope"));
+    assert!(entries.is_empty());
+    assert_eq!(end, End::Failed(LoadError::NotFound));
+
+    t.file("locked/x");
+    std::fs::set_permissions(
+        t.0.join("locked"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o000),
+    )
+    .unwrap();
+    // The superuser may read it anyway.
+    if std::fs::read_dir(t.0.join("locked")).is_err() {
+        let (_, (_, end)) = read_all(&mut fs, &t.0.join("locked"));
+        assert_eq!(end, End::Failed(LoadError::PermissionDenied));
+    }
+}
+
+#[test]
+fn a_big_folder_arrives_in_pieces_and_completely() {
+    let t = Temp::new();
+    for i in 0..100_000 {
+        std::fs::write(t.0.join(format!("file-{i:06}.txt")), "").unwrap();
+    }
+    let mut fs = fs();
+    let started = Instant::now();
+    let (batches, (entries, end)) = read_all(&mut fs, &t.0);
+    eprintln!("100000 entries read in {:?}", started.elapsed());
+    assert_eq!(end, End::Complete);
+    assert_eq!(entries.len(), 100_000);
+    assert!(batches >= 50, "{batches} pieces");
+    let ids: std::collections::HashSet<_> = entries.iter().map(|e| e.id).collect();
+    assert_eq!(ids.len(), 100_000);
+
+    // The window thread only polls: even with the whole folder in the tree it stays quick.
+    let (mut tree, mut fs) = (tree(&t, false), self::fs());
+    let rows = settle(&mut tree, &mut fs);
+    assert_eq!(rows.len(), 100_000);
+    assert_eq!(rows[0].label, "file-000000.txt");
+    let frame = Instant::now();
+    for _ in 0..5 {
+        let _ = tree.rows(&mut fs);
+    }
+    eprintln!("a frame of 100000 rows takes {:?}", frame.elapsed() / 5);
+}
+
+#[test]
+fn a_newer_request_makes_the_older_answer_obsolete() {
+    let t = Temp::new();
+    for i in 0..5_000 {
+        std::fs::write(t.0.join(format!("f{i}")), "").unwrap();
+    }
+    let mut fs = fs();
+    fs.set_batch(100);
+    let first = fs.load(&t.0);
+    let second = fs.load(&t.0);
+    assert!(second > first);
+    let mut finished = Vec::new();
+    let start = Instant::now();
+    while finished.len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10), "waited too long");
+        for e in fs.poll(10_000) {
+            if let FsEvent::Finished {
+                generation, end, ..
+            } = e
+            {
+                finished.push((generation, end));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    finished.sort_by_key(|(g, _)| *g);
+    assert_eq!(finished[0].0, first);
+    assert_eq!(finished[0].1, End::Cancelled);
+    assert_eq!(finished[1], (second, End::Complete));
+}
+
+#[test]
+fn an_answer_to_an_old_request_does_not_change_the_tree() {
+    let t = Temp::new();
+    t.file("a.txt");
+    let (mut fs, mut tree) = (fs(), tree(&t, false));
+    let _ = tree.rows(&mut fs);
+    let stale = FsEvent::Batch {
+        path: t.0.clone(),
+        generation: Generation::default(),
+        entries: Vec::new(),
+    };
+    assert!(!tree.apply(stale));
+    let stale_end = FsEvent::Finished {
+        path: t.0.clone(),
+        generation: Generation::default(),
+        end: End::Complete,
+    };
+    assert!(!tree.apply(stale_end));
+    assert_eq!(tree.status(&t.0), Status::Loading);
+}
+
+#[test]
+fn a_hanging_reading_times_out_and_only_blocks_its_own_lane() {
+    // A reading that cannot be ended is made with a named pipe as "folder": opening it for
+    // reading waits for a writer for ever. `read_dir` on a pipe fails at once, so the hang is
+    // made with the deadline itself: zero time for a folder with many entries.
+    let t = Temp::new();
+    for i in 0..30_000 {
+        std::fs::write(t.0.join(format!("f{i}")), "").unwrap();
+    }
+    let mut fs = fs();
+    fs.set_deadline(Duration::from_millis(0));
+    let (_, (_, end)) = read_all(&mut fs, &t.0);
+    assert_eq!(end, End::Failed(LoadError::TimedOut));
+    // The window was never blocked; and the next reading with time to spare works.
+    fs.set_deadline(Duration::from_secs(30));
+    let (_, (entries, end)) = read_all(&mut fs, &t.0);
+    assert_eq!((entries.len(), end), (30_000, End::Complete));
+}

@@ -1,0 +1,13 @@
+[package]
+name = "kit-fileview"
+version = "0.2.1"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kit-app = { path = "../kit-app" }
+kit-fs = { path = "../kit-fs" }
+kit-fileops = { path = "../kit-fileops" }
+kit-icons = { path = "../kit-icons" }
+rfd = "0.17"
+serde_json = "1"

@@ -4,6 +4,9 @@ kit-app 0.3.1 e586aa8553f2ae20
 kit-commands 0.1.0 9d3a6e4256c54a6b
 kit-explorer 0.1.0 8bbbcf8143b0d219
 kit-explorer-view 0.1.0 fe46cb4768dfc8c0
+kit-fileops 0.1.0 fb350ba562fea1c8
+kit-fileview 0.2.1 9699a2f374da9213
+kit-fs 0.2.0 2e360cfec24bc6e3
 kit-i18n 0.1.0 7b97203b6403e04a
 kit-icons 0.2.0 9f9e0fa14f4d6e30
 kit-jsonc 0.1.0 fc1600962b257396

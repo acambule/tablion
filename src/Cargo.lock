@@ -210,7 +210,7 @@ name = "app"
 version = "0.1.0"
 dependencies = [
  "kit-app",
- "kit-explorer-view",
+ "kit-fileview",
  "kit-tasks",
  "kit-terminal-view",
  "tracing",
@@ -1726,18 +1726,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "kit-explorer"
+name = "kit-fileops"
 version = "0.1.0"
 
 [[package]]
-name = "kit-explorer-view"
-version = "0.1.0"
+name = "kit-fileview"
+version = "0.2.1"
 dependencies = [
  "kit-app",
- "kit-explorer",
+ "kit-fileops",
+ "kit-fs",
  "kit-icons",
  "rfd",
  "serde_json",
+]
+
+[[package]]
+name = "kit-fs"
+version = "0.2.0"
+dependencies = [
+ "kit-tasks",
 ]
 
 [[package]]

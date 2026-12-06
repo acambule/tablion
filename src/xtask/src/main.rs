@@ -20,7 +20,8 @@ const USAGE: &str = "usage:
   cargo xtask new <folder> --id <technical-name> --name <\"Display Name\">
   cargo xtask kit status [--library <folder>]
   cargo xtask kit add <crate>... [--library <folder>]
-  cargo xtask kit update [<crate>...] [--force] [--library <folder>]";
+  cargo xtask kit update [<crate>...] [--force] [--library <folder>]
+  cargo xtask kit remove <crate>... [--force]";
 
 /// What is never copied into a new project.
 const SKIP: &[&str] = &["dist", "target", ".git", library::PLACE];
