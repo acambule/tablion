@@ -79,7 +79,10 @@ fn input_reaches_an_interactive_shell() {
     let mut t = spawn(&[]);
     t.write(b"echo $((6*7))\r");
     wait(&mut t, "42", |t| {
-        t.screen().contents().lines().any(|l| l.trim().ends_with("42"))
+        t.screen()
+            .contents()
+            .lines()
+            .any(|l| l.trim().ends_with("42"))
     });
 }
 
