@@ -194,12 +194,25 @@ fn a_copied_crate_goes_without_force_and_a_changed_one_does_not() {
     .unwrap();
     change(&s.project, "kit-fileview", "src/mine.rs", "// mine\n");
     assert!(
-        s.run(&["remove", "kit-fileview", "kit-fs", "kit-pathbar"])
-            .is_err()
+        s.run(&[
+            "remove",
+            "kit-fileview",
+            "kit-fileops",
+            "kit-fs",
+            "kit-pathbar"
+        ])
+        .is_err()
     );
     assert!(s.project.join("kit/kit-fs").is_dir());
-    s.run(&["remove", "kit-fileview", "kit-fs", "kit-pathbar", "--force"])
-        .unwrap();
+    s.run(&[
+        "remove",
+        "kit-fileview",
+        "kit-fileops",
+        "kit-fs",
+        "kit-pathbar",
+        "--force",
+    ])
+    .unwrap();
     assert!(!s.project.join("kit/kit-fs").exists());
     assert!(!read_lock(&s.project).contains_key("kit-fs"));
     // An unchanged copy goes by itself.

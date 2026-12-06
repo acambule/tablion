@@ -106,7 +106,7 @@ pub(super) struct Runner<'a> {
     last_emit: Option<Instant>,
     pub failures: Vec<OpError>,
     pub warnings: Vec<(RawPath, Warning)>,
-    items: Vec<ItemResult>,
+    pub items: Vec<ItemResult>,
 }
 
 /// Runs a job to its end and reports. Questions go to `host`.
@@ -155,12 +155,12 @@ pub(crate) fn run_with(
 }
 
 /// A source that passed the check before the job starts.
-struct Prepared {
-    index: usize,
-    parent: Rc<OwnedFd>,
-    path: PathBuf,
-    name: OsString,
-    meta: Meta,
+pub(super) struct Prepared {
+    pub index: usize,
+    pub parent: Rc<OwnedFd>,
+    pub path: PathBuf,
+    pub name: OsString,
+    pub meta: Meta,
 }
 
 impl<'a> Runner<'a> {
@@ -238,6 +238,26 @@ impl<'a> Runner<'a> {
             current: self.current.clone(),
             paused: self.ctl.is_paused(),
         }));
+    }
+
+    pub fn phase_running(&mut self) {
+        self.phase = Phase::Running;
+        self.emit_progress(true);
+    }
+
+    /// Bookkeeping for one entry that was moved as a whole.
+    pub fn count_item(&mut self, m: &Meta) {
+        self.items_done += 1;
+        if m.is_dir() {
+            self.done.dirs += 1;
+        } else {
+            self.done.files += 1;
+        }
+        if m.kind == EntryKind::File {
+            self.done.bytes += m.size;
+            self.bytes_done += m.size;
+        }
+        self.emit_progress(false);
     }
 
     pub fn warn(&mut self, path: &Path, warning: Warning) {
@@ -440,6 +460,13 @@ impl<'a> Runner<'a> {
             }
             Operation::Delete { sources } => self.delete_all(sources),
             Operation::Link { sources, dest_dir } => self.link_all(sources, dest_dir),
+            Operation::Trash {
+                sources,
+                home_trash,
+            } => self.trash_all(sources, home_trash.as_ref()),
+            Operation::Restore { items } => self.restore_all(items),
+            Operation::Purge { items } => self.purge_all(items),
+            Operation::EmptyTrash { trashes } => self.empty_trashes(trashes),
         }
     }
 
@@ -567,7 +594,11 @@ impl<'a> Runner<'a> {
     }
 
     /// Checks every source, counts the work.
-    fn plan(&mut self, sources: &[Operand], dest: Option<Loc<'_>>) -> Result<Vec<Prepared>, Stop> {
+    pub(super) fn plan(
+        &mut self,
+        sources: &[Operand],
+        dest: Option<Loc<'_>>,
+    ) -> Result<Vec<Prepared>, Stop> {
         self.phase = Phase::Planning;
         self.emit_progress(true);
         let mut cache = None;
@@ -738,7 +769,7 @@ impl<'a> Runner<'a> {
         })
     }
 
-    fn fail_all(&mut self, sources: &[Operand], error: OpError) -> Result<(), Stop> {
+    pub(super) fn fail_all(&mut self, sources: &[Operand], error: OpError) -> Result<(), Stop> {
         // Without the target folder nothing can be done; every source stays untouched.
         self.failures.push(error);
         for s in sources {

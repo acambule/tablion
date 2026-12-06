@@ -156,6 +156,25 @@ pub enum Operation {
         sources: Vec<Operand>,
         dest_dir: RawPath,
     },
+    /// Moves to the trash of the freedesktop specification: the one of the drive the entry is
+    /// on, or the one in the home folder (`home_trash`; `None` is the usual place).
+    Trash {
+        sources: Vec<Operand>,
+        home_trash: Option<RawPath>,
+    },
+    /// Takes entries out of the trash and puts them where they came from. The operands are
+    /// the paths in `<trash>/files`.
+    Restore {
+        items: Vec<Operand>,
+    },
+    /// Deletes entries of the trash for good (the operands are paths in `<trash>/files`).
+    Purge {
+        items: Vec<Operand>,
+    },
+    /// Deletes everything in these trash folders.
+    EmptyTrash {
+        trashes: Vec<RawPath>,
+    },
 }
 
 /// How a name that is already taken is settled.

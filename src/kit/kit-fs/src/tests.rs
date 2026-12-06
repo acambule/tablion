@@ -705,3 +705,81 @@ fn a_tree_reads_a_changed_folder_again_and_keeps_what_it_shows_meanwhile() {
     tree.reload(&mut fs, &t.0.join("elsewhere"));
     assert!(!tree.busy());
 }
+
+mod trash_tests {
+    use crate::trash::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn info_files_round_trip_with_odd_names() {
+        let odd = PathBuf::from(odd_name());
+        let date = DeletionDate::parse("2026-12-06T15:04:05").unwrap();
+        let text = format_info(&odd, date);
+        assert!(text.contains("%0A") && text.contains("%FF"), "{text}");
+        let info = parse_info(&text).unwrap();
+        assert_eq!(info.path, odd);
+        assert_eq!(info.deleted, Some(date));
+        assert_eq!(date.to_string(), "2026-12-06T15:04:05");
+    }
+
+    fn odd_name() -> std::ffi::OsString {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(b"/home/u/a b\nc\xff%.txt".to_vec())
+    }
+
+    #[test]
+    fn broken_info_files_are_not_trusted() {
+        assert!(parse_info("").is_none());
+        assert!(parse_info("[Trash Info]\nDeletionDate=2026-01-01T00:00:00\n").is_none());
+        assert!(parse_info("[Other]\nPath=/x\n").is_none());
+        assert!(DeletionDate::parse("2026-13-01T00:00:00").is_none());
+        assert!(DeletionDate::parse("yesterday").is_none());
+        let i = parse_info("[Trash Info]\nPath=/x\nDeletionDate=garbage\n").unwrap();
+        assert_eq!(i.deleted, None);
+    }
+
+    #[test]
+    fn dates_sort_and_convert() {
+        let a = DeletionDate::parse("2026-12-06T15:04:05").unwrap();
+        let b = DeletionDate::parse("2026-12-06T15:04:06").unwrap();
+        let c = DeletionDate::parse("2027-01-01T00:00:00").unwrap();
+        assert!(a.key() < b.key() && b.key() < c.key());
+        assert_eq!(DeletionDate::parse("1970-01-01T00:00:00").unwrap().key(), 0);
+        assert_eq!(
+            DeletionDate::parse("2000-03-01T00:00:00").unwrap().key(),
+            951_868_800
+        );
+        assert!(DeletionDate::now().year >= 2026);
+    }
+
+    #[test]
+    fn listing_reads_items_orphans_and_relative_paths() {
+        let base = std::env::temp_dir().join(format!("kit-fs-trash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let trash = base.join("drive/.Trash-1000");
+        std::fs::create_dir_all(trash.join("files/dir")).unwrap();
+        std::fs::create_dir_all(trash.join("info")).unwrap();
+        std::fs::write(trash.join("files/a.txt"), "abc").unwrap();
+        std::fs::write(
+            trash.join("info/a.txt.trashinfo"),
+            "[Trash Info]\nPath=docs/a.txt\nDeletionDate=2026-12-06T10:00:00\n",
+        )
+        .unwrap();
+        std::fs::write(trash.join("info/gone.trashinfo"), "[Trash Info]\nPath=/x\n").unwrap();
+        let l = list(std::slice::from_ref(&trash), Some(&base.join("home-trash")));
+        assert!(l.complete);
+        assert_eq!(l.items.len(), 2);
+        let a = l.items.iter().find(|i| i.stored_name == "a.txt").unwrap();
+        assert_eq!(
+            a.original.as_deref(),
+            Some(base.join("drive/docs/a.txt").as_path())
+        );
+        assert_eq!(a.size, Some(3));
+        let d = l.items.iter().find(|i| i.stored_name == "dir").unwrap();
+        assert!(d.original.is_none() && d.kind == crate::Kind::Dir);
+        assert_eq!(l.orphan_infos.len(), 1);
+        // A trash that does not exist is empty; one that cannot be read is not.
+        assert!(list(&[base.join("none")], None).complete);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

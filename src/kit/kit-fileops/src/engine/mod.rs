@@ -17,16 +17,19 @@
 
 mod control;
 mod data;
+mod journal;
 mod protocol;
 mod run;
 mod service;
 mod sys;
 mod transfer;
+mod trash;
 
 #[cfg(test)]
 mod tests;
 
 pub use control::{Collect, Control, Host};
+pub use journal::{Interrupted, Journal, JournalState, Recovered};
 pub use protocol::*;
 pub use run::{TEMP_PREFIX, run};
 pub use service::Engine;

@@ -22,6 +22,11 @@ impl Mounts {
         Self { points }
     }
 
+    /// All mount points, longest first.
+    pub fn points(&self) -> &[PathBuf] {
+        &self.points
+    }
+
     /// The mount point that holds `path`, judged by the text of the path alone: asking the disk
     /// could hang. A link into another drive is not noticed.
     pub fn of(&self, path: &Path) -> Option<&Path> {

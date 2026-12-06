@@ -5,6 +5,8 @@
 //! * [`Fs`] reads folders in the background ([`Fs::load`]) and hands over [`FsEvent`]s. Every
 //!   request has a [`Generation`], a lane per mount point and a deadline.
 //! * [`Entry`] has an [`EntryId`], the name as bytes, size, date and the kind of link.
+//! * [`trash`] knows the trash of the freedesktop specification: where it is, how its entries are
+//!   described, and what it holds.
 //! * [`FolderTree`] is the model of a sidebar tree on top of it.
 //!
 //! Files are changed by `kit-fileops` only.
@@ -18,6 +20,7 @@ mod path;
 mod read;
 mod service;
 mod sort;
+pub mod trash;
 mod tree;
 mod watch;
 

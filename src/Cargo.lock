@@ -1737,8 +1737,9 @@ dependencies = [
 
 [[package]]
 name = "kit-fileops"
-version = "0.3.0"
+version = "0.5.0"
 dependencies = [
+ "kit-fs",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -1759,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "kit-fs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "kit-tasks",
  "libc",

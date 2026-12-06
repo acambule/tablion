@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::control::{Control, Host};
+use super::journal::Journal;
 use super::protocol::*;
 use super::run::run;
 
@@ -57,6 +58,15 @@ impl Engine {
     /// Starts the worker. `on_event` is called on the worker thread for every event; it should
     /// only hand the event on (a channel) and wake the window.
     pub fn start(on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self::start_with(None, on_event)
+    }
+
+    /// Like [`Engine::start`], with a journal: every job is written to it before it starts, and
+    /// a job whose entry cannot be written does not start.
+    pub fn start_with(
+        journal: Option<Journal>,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Self {
         let (queue, jobs_rx) = channel::<Queued>();
         let jobs: Jobs = Arc::default();
         let sink: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(on_event);
@@ -66,7 +76,7 @@ impl Engine {
         // which the caller sees as missing events. Nothing in the file system is touched.
         let _ = std::thread::Builder::new()
             .name("fileops-engine".into())
-            .spawn(move || work(jobs_rx, worker_sink, worker_jobs));
+            .spawn(move || work(jobs_rx, worker_sink, worker_jobs, journal));
         Self {
             queue,
             jobs,
@@ -172,7 +182,12 @@ impl Drop for Engine {
     }
 }
 
-fn work(queue: Receiver<Queued>, sink: Arc<dyn Fn(Event) + Send + Sync>, jobs: Jobs) {
+fn work(
+    queue: Receiver<Queued>,
+    sink: Arc<dyn Fn(Event) + Send + Sync>,
+    jobs: Jobs,
+    journal: Option<Journal>,
+) {
     while let Ok(queued) = queue.recv() {
         let Queued {
             job,
@@ -185,9 +200,31 @@ fn work(queue: Receiver<Queued>, sink: Arc<dyn Fn(Event) + Send + Sync>, jobs: J
             answers,
             control: &handle.control,
         };
+        let entry = match journal.as_ref().map(|j| j.begin(job, &request)) {
+            Some(Err(e)) => {
+                (sink)(Event::Finished(Report {
+                    job,
+                    outcome: Outcome::Aborted,
+                    done: Counts::default(),
+                    items: Vec::new(),
+                    failures: vec![e],
+                    warnings: Vec::new(),
+                }));
+                lock(&jobs).remove(&job);
+                continue;
+            }
+            Some(Ok(entry)) => Some(entry),
+            None => None,
+        };
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             run(job, &request, &handle.control, &mut host)
         }));
+        if let (Some(journal), Some(entry)) = (&journal, entry) {
+            let ended = outcome.as_ref().map_or(Outcome::Aborted, |r| r.outcome);
+            // Not being able to mark the end leaves an entry that looks interrupted; the
+            // cleanup after it is harmless.
+            let _ = journal.end(entry, ended);
+        }
         if outcome.is_err() {
             // A panic ends this job, not the engine (section 5 of the architecture).
             (sink)(Event::Finished(Report {

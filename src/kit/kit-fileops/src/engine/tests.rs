@@ -18,11 +18,11 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 
-use super::Engine;
 use super::control::{Collect, Control};
 use super::protocol::*;
 use super::run::{Hooks, TEMP_PREFIX, run, run_with};
 use super::sys::Caps;
+use super::{Engine, Journal, Recovered};
 
 /// A folder of its own for one test, removed afterwards.
 struct T(PathBuf);
@@ -1219,4 +1219,415 @@ fn names_for_keeping_both() {
     let long = format!("{}.txt", "x".repeat(255 - 4));
     assert!(n(&long, 12, false).len() <= 255);
     assert!(n(&long, 12, false).ends_with(" (12).txt"));
+}
+
+// ---- the trash --------------------------------------------------------------------------
+
+fn trash_op(t: &T, sources: &[&Path]) -> Report {
+    do_run(
+        Operation::Trash {
+            sources: sources.iter().copied().map(Operand::new).collect(),
+            home_trash: Some(RawPath::new(t.p("Trash"))),
+        },
+        SKIP,
+        ErrorPolicy::Skip,
+    )
+}
+
+fn in_trash(t: &T) -> kit_fs::trash::TrashListing {
+    kit_fs::trash::list(&[t.p("Trash")], Some(&t.p("Trash")))
+}
+
+fn restore_op(items: &[PathBuf], conflicts: ConflictPolicy) -> Report {
+    do_run(
+        Operation::Restore {
+            items: items.iter().map(Operand::new).collect(),
+        },
+        conflicts,
+        ErrorPolicy::Skip,
+    )
+}
+
+#[test]
+fn trash_moves_an_entry_and_describes_where_it_was() {
+    let t = T::new();
+    let a = t.write("docs/a b\n.txt", "a");
+    let r = trash_op(&t, &[&a]);
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    assert!(!a.exists());
+    let l = in_trash(&t);
+    assert!(l.complete && l.orphan_infos.is_empty());
+    assert_eq!(l.items.len(), 1);
+    let item = &l.items[0];
+    assert_eq!(item.original.as_deref(), Some(a.as_path()));
+    assert!(item.deleted.is_some());
+    assert_eq!(std::fs::read_to_string(item.files_path()).unwrap(), "a");
+    assert_eq!(r.items[0].target, Some(RawPath::new(item.files_path())));
+    assert_eq!(item.original_name(), OsString::from("a b\n.txt"));
+}
+
+#[test]
+fn trashing_the_same_name_twice_keeps_both() {
+    let t = T::new();
+    for round in ["one", "two"] {
+        let a = t.write("x/f.txt", round);
+        assert_eq!(trash_op(&t, &[&a]).outcome, Outcome::Completed);
+    }
+    let l = in_trash(&t);
+    assert_eq!(l.items.len(), 2);
+    let mut names: Vec<_> = l
+        .items
+        .iter()
+        .map(|i| i.stored_name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["f (2).txt", "f.txt"]);
+    // Both remember the original name.
+    assert!(l.items.iter().all(|i| i.original_name() == "f.txt"));
+}
+
+#[test]
+fn trashing_a_tree_does_not_follow_links() {
+    let t = T::new();
+    t.write("outside/keep", "keep");
+    t.write("tree/a", "a");
+    symlink(t.p("outside"), t.p("tree/link")).unwrap();
+    let r = trash_op(&t, &[&t.p("tree")]);
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    assert_eq!(t.read("outside/keep"), "keep");
+    assert!(
+        std::fs::symlink_metadata(t.p("Trash/files/tree/link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn trash_checks_what_was_chosen_and_reports_missing() {
+    let t = T::new();
+    let a = t.write("a", "a");
+    let r = do_run(
+        Operation::Trash {
+            sources: vec![Operand::expecting(&a, Identity { dev: 1, ino: 1 })],
+            home_trash: Some(RawPath::new(t.p("Trash"))),
+        },
+        SKIP,
+        ErrorPolicy::Skip,
+    );
+    assert_eq!(r.failures[0].kind, ErrorKind::Changed);
+    assert!(a.exists());
+    let r = trash_op(&t, &[&t.p("missing")]);
+    assert_eq!(r.failures[0].kind, ErrorKind::NotFound);
+    assert!(in_trash(&t).items.is_empty());
+}
+
+#[test]
+fn restore_puts_entries_back_and_removes_their_info() {
+    let t = T::new();
+    let a = t.write("docs/sub/a.txt", "a");
+    let tree = t.write("tree/x", "x");
+    assert_eq!(
+        trash_op(&t, &[&a, &t.p("tree")]).outcome,
+        Outcome::Completed
+    );
+    let _ = tree;
+    // The folder it came from is gone too.
+    std::fs::remove_dir_all(t.p("docs")).unwrap();
+    let items: Vec<PathBuf> = in_trash(&t).items.iter().map(|i| i.files_path()).collect();
+    let r = restore_op(&items, SKIP);
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    assert_eq!(t.read("docs/sub/a.txt"), "a");
+    assert_eq!(t.read("tree/x"), "x");
+    let l = in_trash(&t);
+    assert!(l.items.is_empty() && l.orphan_infos.is_empty(), "{l:?}");
+}
+
+#[test]
+fn restore_onto_a_taken_name_asks_and_never_overwrites_silently() {
+    let t = T::new();
+    let a = t.write("d/a.txt", "old");
+    trash_op(&t, &[&a]);
+    t.write("d/a.txt", "new");
+    let item = in_trash(&t).items[0].files_path();
+    let r = restore_op(std::slice::from_ref(&item), ConflictPolicy::Ask);
+    assert_eq!(r.outcome, Outcome::Cancelled);
+    assert_eq!(t.read("d/a.txt"), "new");
+    assert!(item.exists());
+    let r = restore_op(std::slice::from_ref(&item), KEEP);
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    assert_eq!(
+        (t.read("d/a.txt"), t.read("d/a (2).txt")),
+        ("new".into(), "old".into())
+    );
+    assert!(in_trash(&t).items.is_empty());
+}
+
+#[test]
+fn restore_and_purge_refuse_what_is_not_in_a_trash() {
+    let t = T::new();
+    let a = t.write("plain/a.txt", "a");
+    let r = restore_op(std::slice::from_ref(&a), SKIP);
+    assert_eq!(r.failures[0].kind, ErrorKind::Unsupported);
+    let r = do_run(
+        Operation::Purge {
+            items: vec![Operand::new(&a)],
+        },
+        SKIP,
+        ErrorPolicy::Skip,
+    );
+    assert_eq!(r.failures[0].kind, ErrorKind::Unsupported);
+    assert_eq!(t.read("plain/a.txt"), "a");
+    // An entry without an info file cannot be restored, but it can be purged.
+    t.write("Trash/files/lost", "l");
+    t.dir("Trash/info");
+    let lost = t.p("Trash/files/lost");
+    let r = restore_op(std::slice::from_ref(&lost), SKIP);
+    assert_eq!(r.failures[0].kind, ErrorKind::Io, "{r:?}");
+    assert!(lost.exists());
+}
+
+#[test]
+fn purge_and_empty_remove_entries_and_their_infos() {
+    let t = T::new();
+    let a = t.write("a.txt", "a");
+    let b = t.write("b/inner", "b");
+    let c = t.write("c.txt", "c");
+    trash_op(&t, &[&a, &t.p("b"), &c]);
+    let _ = b;
+    let items = in_trash(&t).items;
+    let first = items.iter().find(|i| i.original_name() == "a.txt").unwrap();
+    let r = do_run(
+        Operation::Purge {
+            items: vec![Operand::new(first.files_path())],
+        },
+        SKIP,
+        ErrorPolicy::Skip,
+    );
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    assert!(!first.info_path().exists());
+    assert_eq!(in_trash(&t).items.len(), 2);
+    // An info file without an entry is left over from a crash; emptying takes it as well.
+    t.write("Trash/info/orphan.trashinfo", "[Trash Info]\nPath=/x\n");
+    let r = do_run(
+        Operation::EmptyTrash {
+            trashes: vec![RawPath::new(t.p("Trash"))],
+        },
+        SKIP,
+        ErrorPolicy::Skip,
+    );
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    let l = in_trash(&t);
+    assert!(l.items.is_empty() && l.orphan_infos.is_empty());
+    assert!(t.p("Trash/files").is_dir());
+    // A folder that is no trash is not emptied.
+    t.write("not-a-trash/keep", "k");
+    let r = do_run(
+        Operation::EmptyTrash {
+            trashes: vec![RawPath::new(t.p("not-a-trash"))],
+        },
+        SKIP,
+        ErrorPolicy::Skip,
+    );
+    assert_eq!(r.failures[0].kind, ErrorKind::Unsupported);
+    assert_eq!(t.read("not-a-trash/keep"), "k");
+}
+
+#[test]
+fn another_drive_gets_its_own_trash_with_relative_paths() {
+    let t = T::new();
+    let Some(far) = far_from(&t) else { return };
+    let file = far.write("docs/a.txt", "far");
+    let uid = kit_fs::trash::uid();
+    let own = Path::new("/dev/shm").join(format!(".Trash-{uid}"));
+    if own.exists() {
+        // Somebody else's: leave it alone.
+        return;
+    }
+    let r = trash_op(&t, &[&file]);
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    assert!(!file.exists());
+    let l = kit_fs::trash::list(std::slice::from_ref(&own), Some(&t.p("Trash")));
+    let cleanup = || {
+        let _ = std::fs::remove_dir_all(&own);
+    };
+    assert_eq!(l.items.len(), 1, "{l:?}");
+    let info = std::fs::read_to_string(l.items[0].info_path()).unwrap();
+    assert!(
+        info.contains("Path=") && !info.contains("Path=/dev/shm"),
+        "{info}"
+    );
+    assert_eq!(l.items[0].original.as_deref(), Some(file.as_path()));
+    assert!(in_trash(&t).items.is_empty());
+    let r = restore_op(&[l.items[0].files_path()], SKIP);
+    assert_eq!(r.outcome, Outcome::Completed, "{r:?}");
+    assert_eq!(far.read("docs/a.txt"), "far");
+    cleanup();
+}
+
+// ---- the journal ------------------------------------------------------------------------
+
+fn dead_pid() -> u32 {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+/// Makes the entry look as if a process that is gone had written it.
+fn make_orphan(entry_file: &Path, pid: u32) {
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(entry_file).unwrap()).unwrap();
+    v["owner"]["pid"] = pid.into();
+    v["owner"]["ticks"] = 1.into();
+    std::fs::write(entry_file, serde_json::to_vec(&v).unwrap()).unwrap();
+}
+
+fn journal_files(t: &T) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(t.p("journal"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_job_that_ended_is_not_reported_after_a_restart() {
+    let t = T::new();
+    t.write("src/a", "a");
+    t.dir("dst");
+    let journal = Journal::new(t.p("journal"));
+    let request = copy_request(&t, "src/a");
+    let entry = journal.begin(JobId(1), &request).unwrap();
+    let r = recover_now(&journal);
+    // Written, owned by this process, still running: not interrupted.
+    assert!(r.interrupted.is_empty(), "{r:?}");
+    journal.end(entry, Outcome::Completed).unwrap();
+    assert!(recover_now(&journal).interrupted.is_empty());
+    assert_eq!(journal_files(&t).len(), 1);
+}
+
+fn recover_now(j: &Journal) -> Recovered {
+    j.recover()
+}
+
+#[test]
+fn a_crashed_job_is_found_and_its_temporary_names_are_removed() {
+    let t = T::new();
+    t.write("src/tree/a", "a");
+    t.dir("dst/tree/sub");
+    let journal = Journal::new(t.p("journal"));
+    let request = OperationRequest::new(Operation::Copy {
+        sources: vec![Operand::new(t.p("src/tree"))],
+        dest_dir: RawPath::new(t.p("dst")),
+    });
+    journal.begin(JobId(7), &request).unwrap();
+    let file = journal_files(&t).remove(0);
+    let dead = dead_pid();
+    make_orphan(&file, dead);
+    // What the dead job left, and what is not its.
+    let mine = t.write(&format!("dst/{TEMP_PREFIX}{dead}-1.tmp"), "half");
+    let deep = t.write(&format!("dst/tree/sub/{TEMP_PREFIX}{dead}-2.tmp"), "half");
+    let other = t.write(
+        &format!("dst/{TEMP_PREFIX}{}-1.tmp", std::process::id()),
+        "alive",
+    );
+    let user = t.write("dst/tree/sub/keep.txt", "keep");
+    let unrelated = t.write("dst/elsewhere/deep/x", "x");
+    let r = recover_now(&journal);
+    assert_eq!(r.interrupted.len(), 1, "{r:?}");
+    assert_eq!(r.interrupted[0].job, JobId(7));
+    assert_eq!(r.interrupted[0].request, request);
+    assert_eq!(r.removed.len(), 2, "{r:?}");
+    assert!(!mine.exists() && !deep.exists());
+    assert!(other.exists() && user.exists() && unrelated.exists());
+    // Not acknowledged: reported again, nothing more to clean.
+    let again = recover_now(&journal);
+    assert_eq!(again.interrupted.len(), 1);
+    assert!(again.removed.is_empty());
+    journal.acknowledge(&r.interrupted[0]).unwrap();
+    assert!(recover_now(&journal).interrupted.is_empty());
+    assert!(journal_files(&t).is_empty());
+}
+
+#[test]
+fn journal_entries_that_cannot_be_read_are_kept_and_reported() {
+    let t = T::new();
+    t.write("journal/broken.json", "{ not json");
+    t.write(
+        "journal/newer.json",
+        r#"{"version": 99, "job": 1, "owner": {"pid": 1, "ticks": 1}, "started": 0, "state": "Running", "request": null, "outcome": null, "finished": null}"#,
+    );
+    let r = Journal::new(t.p("journal")).recover();
+    assert!(r.interrupted.is_empty());
+    assert_eq!(r.problems.len(), 2, "{r:?}");
+    assert_eq!(journal_files(&t).len(), 2);
+}
+
+#[test]
+fn the_service_writes_the_journal_and_does_not_start_without_it() {
+    let t = T::new();
+    t.write("src/a", "a");
+    t.dir("dst");
+    let (tx, rx) = channel();
+    let tx = std::sync::Mutex::new(tx);
+    let engine = Engine::start_with(Some(Journal::new(t.p("journal"))), move |e| {
+        let _ = tx.lock().unwrap().send(e);
+    });
+    let job = engine.submit(copy_request(&t, "src/a"));
+    assert_eq!(wait_finished(&rx, job).outcome, Outcome::Completed);
+    let files = journal_files(&t);
+    assert_eq!(files.len(), 1);
+    // The entry is marked a moment after the report was sent.
+    let mut text = String::new();
+    for _ in 0..100 {
+        text = std::fs::read_to_string(&files[0]).unwrap();
+        if text.contains("\"Finished\"") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        text.contains("\"Finished\"") && text.contains("\"Completed\""),
+        "{text}"
+    );
+
+    // The journal cannot be written (a file is in the way): the job does not start.
+    t.write("blocked", "file");
+    let (tx2, rx2) = channel();
+    let tx2 = std::sync::Mutex::new(tx2);
+    let engine = Engine::start_with(Some(Journal::new(t.p("blocked/journal"))), move |e| {
+        let _ = tx2.lock().unwrap().send(e);
+    });
+    t.write("src/b", "b");
+    let job = engine.submit(copy_request(&t, "src/b"));
+    let r = wait_finished(&rx2, job);
+    assert_eq!(r.outcome, Outcome::Aborted);
+    assert!(!r.failures.is_empty());
+    assert!(!t.p("dst/b").exists());
+}
+
+#[test]
+fn a_crashed_trash_job_loses_its_orphan_info() {
+    let t = T::new();
+    let a = t.write("a.txt", "a");
+    let journal = Journal::new(t.p("journal"));
+    let request = OperationRequest::new(Operation::Trash {
+        sources: vec![Operand::new(&a)],
+        home_trash: Some(RawPath::new(t.p("Trash"))),
+    });
+    journal.begin(JobId(1), &request).unwrap();
+    make_orphan(&journal_files(&t).remove(0), dead_pid());
+    // The info was written, the entry never moved.
+    t.dir("Trash/files");
+    t.write(
+        "Trash/info/a.txt.trashinfo",
+        "[Trash Info]\nPath=/x/a.txt\n",
+    );
+    let r = journal.recover();
+    assert_eq!(r.interrupted.len(), 1);
+    assert!(!t.p("Trash/info/a.txt.trashinfo").exists(), "{r:?}");
+    assert_eq!(t.read("a.txt"), "a");
 }

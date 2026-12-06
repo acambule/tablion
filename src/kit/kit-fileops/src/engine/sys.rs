@@ -296,3 +296,22 @@ pub fn numbered_name(name: &OsStr, n: u32, is_dir: bool) -> OsString {
     out.extend_from_slice(ext);
     OsString::from_vec(out)
 }
+
+/// Creates a folder and the missing ones above it, with `mode` (no error if it exists).
+pub fn mkdir_p(path: &Path, mode: u32) -> Result<(), Errno> {
+    let mut built = std::path::PathBuf::new();
+    for part in path.components() {
+        built.push(part);
+        if matches!(
+            part,
+            std::path::Component::RootDir | std::path::Component::Prefix(_)
+        ) {
+            continue;
+        }
+        match rustix::fs::mkdirat(CWD, &built, Mode::from_bits_truncate(mode)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
