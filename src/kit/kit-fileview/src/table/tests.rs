@@ -435,3 +435,33 @@ fn a_new_folder_starts_at_the_top_and_can_select_where_one_came_from() {
     h.frame(Vec::new(), Modifiers::NONE);
     assert!(h.selected().is_empty() && h.table.pending_select.is_none());
 }
+
+#[test]
+fn the_zoom_stays_between_half_and_three_times_and_scales_the_rows() {
+    let mut state = TableState::default();
+    assert_eq!(state.zoom(), 1.0);
+    state.zoom_by(10.0);
+    assert_eq!(state.zoom(), MAX_ZOOM);
+    state.zoom_by(0.001);
+    assert_eq!(state.zoom(), MIN_ZOOM);
+    state.set_zoom(f32::NAN);
+    assert_eq!(state.zoom(), 1.0);
+
+    let mut h = Harness::new(&["a", "b", "c", "d"], &[]);
+    let normal = h.table.last_row_height;
+    // The mouse wheel with Ctrl arrives as a zoom, over the list.
+    let inside = h.row_pos(1, 40.0);
+    h.frame(vec![Event::PointerMoved(inside)], Modifiers::NONE);
+    h.frame(vec![Event::Zoom(2.0)], CTRL);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(h.table.zoom(), 2.0);
+    assert_eq!(h.table.last_row_height, normal * 2.0);
+    // Clicks still land on the right row.
+    h.click_row(2, Modifiers::NONE);
+    assert_eq!(h.selected(), ["c"]);
+    // Outside of the list the wheel does nothing to it.
+    h.table.set_zoom(1.0);
+    h.frame(vec![Event::PointerMoved(pos2(5.0, 5.0))], Modifiers::NONE);
+    h.frame(vec![Event::Zoom(2.0)], CTRL);
+    assert_eq!(h.table.zoom(), 1.0);
+}

@@ -17,7 +17,7 @@ pub use format::{date_text, kind_text, size_text};
 pub use history::History;
 pub use module::ExplorerModule;
 pub use selection::{Mods, Selection, TypeAhead};
-pub use table::{Column, TableEvent, TableState};
+pub use table::{Column, MAX_ZOOM, MIN_ZOOM, TableEvent, TableState};
 
 /// Registers the texts of this crate with `kit-i18n`, for an application that uses the table
 /// without the explorer module (the module brings the texts itself). Call it once at start-up.

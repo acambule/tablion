@@ -9,5 +9,9 @@
   "command.nav.forward": "Forward",
   "command.nav.up": "Up",
   "command.view.refresh": "Reload",
-  "command.view.hidden": "Show Hidden Files"
+  "command.view.hidden": "Show Hidden Files",
+  "command.nav.location": "Enter Path",
+  "command.view.zoomIn": "Zoom In",
+  "command.view.zoomOut": "Zoom Out",
+  "command.view.zoomReset": "Reset Zoom"
 }

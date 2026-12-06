@@ -12,6 +12,7 @@
 mod entry;
 mod exclude;
 mod icons;
+mod lists;
 mod mounts;
 mod path;
 mod read;
@@ -22,6 +23,7 @@ mod tree;
 pub use entry::{Entry, EntryId, Kind, Link, LoadError, extension};
 pub use exclude::{DEFAULT_EXCLUDES, Excludes};
 pub use icons::{FileIcon, IconRule, Tone, file_icon, register_icon_rule};
+pub use lists::{Lists, Slot};
 pub use mounts::Mounts;
 pub use path::clean_path;
 pub use service::{End, Fs, FsEvent, Generation};

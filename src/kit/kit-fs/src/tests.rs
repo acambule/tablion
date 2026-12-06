@@ -515,3 +515,81 @@ fn cancel_all_ends_every_running_request() {
             .all(|(_, e)| matches!(e, End::Cancelled | End::Complete))
     );
 }
+
+/// Reads the folders of `lists` until none is loading any more.
+fn settle_lists(lists: &mut Lists, fs: &mut Fs, paths: &[&Path]) {
+    let start = Instant::now();
+    loop {
+        for e in fs.poll(10_000) {
+            lists.apply(e);
+        }
+        if paths
+            .iter()
+            .all(|p| lists.get(p).is_some_and(|s| s.status != Status::Loading) && !fs.is_loading(p))
+        {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "waited too long");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn lists_hold_the_folders_by_path_and_read_again_on_request() {
+    let t = Temp::new();
+    t.file("b.txt");
+    t.file("zdir/x");
+    t.file("adir/y");
+    let (mut lists, mut fs) = (Lists::new(), fs());
+    lists.request(&mut fs, &t.0);
+    assert_eq!(lists.get(&t.0).map(|s| s.status), Some(Status::Loading));
+    settle_lists(&mut lists, &mut fs, &[&t.0]);
+    let slot = lists.get(&t.0).unwrap();
+    let folders: Vec<_> = slot.folders().map(|e| e.label.as_str()).collect();
+    assert_eq!(folders, ["adir", "zdir"]);
+    assert_eq!(slot.entries.len(), 3);
+
+    // Asking again does not read again; reloading does, and keeps the old content meanwhile.
+    t.file("cdir/z");
+    lists.request(&mut fs, &t.0);
+    assert!(!fs.is_loading(&t.0));
+    lists.reload(&mut fs, &t.0);
+    assert_eq!(lists.get(&t.0).unwrap().entries.len(), 3);
+    settle_lists(&mut lists, &mut fs, &[&t.0]);
+    let folders: Vec<_> = lists
+        .get(&t.0)
+        .unwrap()
+        .folders()
+        .map(|e| e.label.clone())
+        .collect();
+    assert_eq!(folders, ["adir", "cdir", "zdir"]);
+
+    // A folder that is not there is an error, not an empty folder.
+    let missing = t.0.join("missing");
+    lists.request(&mut fs, &missing);
+    settle_lists(&mut lists, &mut fs, &[&missing]);
+    let slot = lists.get(&missing).unwrap();
+    assert_eq!(slot.status, Status::Failed);
+    assert_eq!(slot.error, Some(LoadError::NotFound));
+}
+
+#[test]
+fn lists_keep_a_limited_number_of_folders() {
+    let t = Temp::new();
+    for i in 0..80 {
+        std::fs::create_dir(t.0.join(format!("d{i}"))).unwrap();
+    }
+    let (mut lists, mut fs) = (Lists::new(), fs());
+    for i in 0..80 {
+        let p = t.0.join(format!("d{i}"));
+        lists.request(&mut fs, &p);
+        settle_lists(&mut lists, &mut fs, &[&p]);
+    }
+    let kept = (0..80)
+        .filter(|i| lists.get(&t.0.join(format!("d{i}"))).is_some())
+        .count();
+    assert_eq!(kept, 64);
+    // The newest are still there.
+    assert!(lists.get(&t.0.join("d79")).is_some());
+    assert!(lists.get(&t.0.join("d0")).is_none());
+}

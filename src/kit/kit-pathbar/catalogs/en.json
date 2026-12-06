@@ -1,0 +1,9 @@
+// Texts of the path bar (English).
+{
+  "pathbar.more": "Earlier folders",
+  "pathbar.loading": "Reading …",
+  "pathbar.no_folders": "No subfolders",
+  "pathbar.failed": "Cannot be read",
+  "pathbar.edit": "Type a path",
+  "pathbar.hint": "Path"
+}

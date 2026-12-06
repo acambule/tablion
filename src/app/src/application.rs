@@ -24,6 +24,10 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("nav.up", "view"),
     CommandDef::new("view.refresh", "view"),
     CommandDef::new("view.hidden", "view").toggle(),
+    CommandDef::new("nav.location", "view"),
+    CommandDef::new("view.zoomIn", "view"),
+    CommandDef::new("view.zoomOut", "view"),
+    CommandDef::new("view.zoomReset", "view"),
 ];
 
 const KEYS: &str = r#"[
@@ -32,8 +36,16 @@ const KEYS: &str = r#"[
   { "key": "alt+up",    "command": "nav.up" },
   { "key": "backspace", "command": "nav.back", "when": "filesFocus" },
   { "key": "f5",        "command": "view.refresh" },
-  { "key": "ctrl+h",    "command": "view.hidden" }
+  { "key": "ctrl+h",    "command": "view.hidden" },
+  { "key": "ctrl+l",    "command": "nav.location" },
+  { "key": "ctrl+plus", "command": "view.zoomIn" },
+  { "key": "ctrl+=",    "command": "view.zoomIn" },
+  { "key": "ctrl+minus","command": "view.zoomOut" },
+  { "key": "ctrl+0",    "command": "view.zoomReset" }
 ]"#;
+
+/// What one step of the zoom commands changes.
+const ZOOM_STEP: f32 = 1.1;
 
 /// Events handled per frame at most, so that a flood of reports cannot stall the window.
 const EVENTS_PER_FRAME: usize = 200;
@@ -56,12 +68,14 @@ pub struct Tablion {
     /// A folder from the last session, used when the command line names none.
     restored: Option<PathBuf>,
     restored_hidden: bool,
+    restored_zoom: Option<f32>,
 }
 
 impl Default for Tablion {
     fn default() -> Self {
         // The texts of the file table; the application brings no module that would.
         kit_fileview::register_catalogs();
+        kit_pathbar::register_catalogs();
         let window: Arc<OnceLock<egui::Context>> = Arc::default();
         let wake = window.clone();
         Self {
@@ -75,6 +89,7 @@ impl Default for Tablion {
             argument: None,
             restored: None,
             restored_hidden: false,
+            restored_zoom: None,
         }
     }
 }
@@ -123,6 +138,9 @@ impl Tablion {
             );
             if self.restored_hidden {
                 pane.toggle_hidden();
+            }
+            if let Some(zoom) = self.restored_zoom {
+                pane.set_zoom(zoom);
             }
             pane
         })
@@ -176,6 +194,10 @@ impl Application for Tablion {
                 MenuItem::Separator,
                 MenuItem::Command("view.hidden"),
                 MenuItem::Command("view.refresh"),
+                MenuItem::Separator,
+                MenuItem::Command("view.zoomIn"),
+                MenuItem::Command("view.zoomOut"),
+                MenuItem::Command("view.zoomReset"),
             ]);
         }
     }
@@ -223,7 +245,8 @@ impl Application for Tablion {
             "nav.back" => Some(pane.is_some_and(Pane::can_back)),
             "nav.forward" => Some(pane.is_some_and(Pane::can_forward)),
             "nav.up" => Some(pane.is_some_and(Pane::can_up)),
-            "view.refresh" | "view.hidden" => Some(pane.is_some()),
+            "nav.location" | "view.refresh" | "view.hidden" | "view.zoomIn" | "view.zoomOut"
+            | "view.zoomReset" => Some(pane.is_some()),
             _ => None,
         }
     }
@@ -242,6 +265,10 @@ impl Application for Tablion {
             "nav.up" => pane.up(),
             "view.refresh" => pane.refresh(),
             "view.hidden" => pane.toggle_hidden(),
+            "nav.location" => pane.edit_location(),
+            "view.zoomIn" => pane.set_zoom(pane.zoom() * ZOOM_STEP),
+            "view.zoomOut" => pane.set_zoom(pane.zoom() / ZOOM_STEP),
+            "view.zoomReset" => pane.set_zoom(1.0),
             _ => return false,
         }
         cx.show_panel(FILES);
@@ -249,6 +276,8 @@ impl Application for Tablion {
     }
 
     fn start(&mut self, cc: &eframe::CreationContext<'_>) {
+        // Zoom is the table's own (Ctrl+wheel and the commands), not the one of the whole window.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let _ = self.window.set(cc.egui_ctx.clone());
     }
 
@@ -263,7 +292,7 @@ impl Application for Tablion {
 
     fn save_state(&self) -> Option<Value> {
         let pane = self.pane.as_ref()?;
-        Some(json!({ "folder": pane.folder(), "hidden": pane.show_hidden() }))
+        Some(json!({ "folder": pane.folder(), "hidden": pane.show_hidden(), "zoom": pane.zoom() }))
     }
 
     fn restore_state(&mut self, state: &Value) {
@@ -271,6 +300,7 @@ impl Application for Tablion {
             .get("folder")
             .and_then(Value::as_str)
             .map(PathBuf::from);
+        self.restored_zoom = state.get("zoom").and_then(Value::as_f64).map(|z| z as f32);
         self.restored_hidden = state
             .get("hidden")
             .and_then(Value::as_bool)

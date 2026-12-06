@@ -16,7 +16,7 @@ use kit_icons::IconManager;
 
 use crate::format::{date_text, kind_text, size_text};
 use crate::selection::{Mods, Selection, TypeAhead};
-use crate::view::{CHEVRON, ICON, INDENT, PAD, mark, paint_icon, tone_color};
+use crate::view::{CHEVRON, ICON, INDENT, PAD, mark, paint_icon_scaled, tone_color};
 
 /// The columns, in the order they are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -103,6 +103,8 @@ pub struct TableState {
     /// Where the rows were drawn last, and how high they are (for tests and for scrolling).
     last_view: Rect,
     last_row_height: f32,
+    /// Size of rows, text and icons: 1.0 is the normal size.
+    zoom: f32,
     /// The table has the keyboard.
     pub focused: bool,
     request_focus: bool,
@@ -130,11 +132,16 @@ impl Default for TableState {
             band: None,
             last_view: Rect::NOTHING,
             last_row_height: 0.0,
+            zoom: 1.0,
             focused: false,
             request_focus: false,
         }
     }
 }
+
+/// The smallest and the largest zoom: 50 % to 300 %.
+pub const MIN_ZOOM: f32 = 0.5;
+pub const MAX_ZOOM: f32 = 3.0;
 
 const TABLE_ID: &str = "kit_fileview_table";
 /// Rows that Page Up and Page Down jump when the height is not known yet.
@@ -158,6 +165,24 @@ impl TableState {
         if let Some(c) = self.cols.iter_mut().find(|c| c.column == column) {
             c.visible = visible;
         }
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Sets the zoom, kept between 50 % and 300 %.
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = if zoom.is_finite() {
+            zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            1.0
+        };
+    }
+
+    /// Makes everything `factor` times as big (Ctrl and the mouse wheel).
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.set_zoom(self.zoom * factor);
     }
 
     /// Gives the table the keyboard with the next frame.
@@ -210,9 +235,15 @@ impl TableState {
             self.selection.retain(&ids);
         }
 
-        let row_height = (ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(24.0);
+        let header_height = (ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(24.0);
         let widths = self.widths(ui.available_width());
-        self.header(ui, tree, row_height, &widths, &mut events);
+        self.header(ui, tree, header_height, &widths, &mut events);
+        // Ctrl and the wheel zoom the list, when the pointer is over it.
+        let wheel = ui.input(|i| i.zoom_delta());
+        if wheel != 1.0 && ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
+            self.zoom_by(wheel);
+        }
+        let row_height = header_height * self.zoom;
 
         let body = ui.available_rect_before_wrap();
         let id = egui::Id::new(TABLE_ID);
@@ -307,6 +338,7 @@ impl TableState {
             offset,
             row_height,
             rows: rows_len,
+            zoom: self.zoom,
         };
         self.pointer(ui, &response, tree, &geometry, &widths, &mut events);
         if self.focused {
@@ -487,7 +519,8 @@ impl TableState {
         } else {
             plain
         };
-        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0));
+        let z = self.zoom;
+        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z);
         let cy = rect.center().y;
         let mut x = rect.min.x;
         for (column, width) in widths {
@@ -496,14 +529,21 @@ impl TableState {
             match column {
                 Column::Name => {
                     let is_dir = row.kind == Kind::Dir;
-                    let nx = cell.min.x + PAD + row.depth as f32 * INDENT;
+                    let nx = cell.min.x + PAD + row.depth as f32 * INDENT * z;
                     if is_dir {
                         let chevron = if row.expanded {
                             "tree.chevronDown"
                         } else {
                             "tree.chevronRight"
                         };
-                        paint_icon(ui, icons, chevron, pos2(nx + CHEVRON / 2.0, cy), color);
+                        paint_icon_scaled(
+                            ui,
+                            icons,
+                            chevron,
+                            pos2(nx + CHEVRON * z / 2.0, cy),
+                            color,
+                            z,
+                        );
                     }
                     let FileIcon { icon, tone } = file_icon(&row.label, is_dir, row.expanded);
                     let tint = if color == plain {
@@ -511,9 +551,16 @@ impl TableState {
                     } else {
                         color
                     };
-                    paint_icon(ui, icons, icon, pos2(nx + CHEVRON + ICON / 2.0, cy), tint);
+                    paint_icon_scaled(
+                        ui,
+                        icons,
+                        icon,
+                        pos2(nx + (CHEVRON + ICON / 2.0) * z, cy),
+                        tint,
+                        z,
+                    );
                     clip.text(
-                        pos2(nx + CHEVRON + ICON + 6.0, cy),
+                        pos2(nx + (CHEVRON + ICON + 6.0) * z, cy),
                         Align2::LEFT_CENTER,
                         mark(row),
                         font.clone(),
@@ -658,14 +705,15 @@ impl TableState {
         let Some((_, name_width)) = widths.first() else {
             return false;
         };
-        let left = g.view.min.x + PAD + row.depth as f32 * INDENT;
-        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0));
+        let z = g.zoom;
+        let left = g.view.min.x + PAD + row.depth as f32 * INDENT * z;
+        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z);
         let text = ui
             .painter()
             .layout_no_wrap(mark(row), font, Color32::WHITE)
             .size()
             .x;
-        let right = (left + CHEVRON + ICON + 6.0 + text).min(g.view.min.x + name_width);
+        let right = (left + (CHEVRON + ICON + 6.0) * z + text).min(g.view.min.x + name_width);
         p.x >= left && p.x <= right
     }
 
@@ -825,6 +873,7 @@ struct Geometry {
     offset: f32,
     row_height: f32,
     rows: usize,
+    zoom: f32,
 }
 
 impl Geometry {
@@ -858,8 +907,8 @@ impl Geometry {
     }
 
     fn in_chevron(&self, p: egui::Pos2, depth: usize) -> bool {
-        let left = self.view.min.x + PAD + depth as f32 * INDENT;
-        p.x >= left && p.x <= left + CHEVRON
+        let left = self.view.min.x + PAD + depth as f32 * INDENT * self.zoom;
+        p.x >= left && p.x <= left + CHEVRON * self.zoom
     }
 }
 

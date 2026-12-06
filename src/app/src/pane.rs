@@ -3,10 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-use kit_app::egui::Ui;
+use kit_app::egui::{self, Ui};
 use kit_fileview::{History, TableEvent, TableState};
 use kit_fs::{Excludes, FolderTree, Fs, Sort};
 use kit_icons::IconManager;
+use kit_pathbar::{PathBar, PathBarEvent};
 use kit_tasks::Wake;
 
 /// Answers of the readers taken in per frame.
@@ -27,11 +28,13 @@ pub struct Pane {
     history: History,
     show_hidden: bool,
     sort: Sort,
+    bar: PathBar,
 }
 
 impl Pane {
     pub fn new(start: PathBuf, wake: Wake) -> Self {
         let mut pane = Self {
+            bar: PathBar::new(wake.clone()),
             fs: Fs::new(wake),
             tree: FolderTree::new(start.clone(), Excludes::default(), false),
             table: TableState::default(),
@@ -109,6 +112,21 @@ impl Pane {
     /// Reads the folder again.
     pub fn refresh(&mut self) {
         self.tree.refresh(&mut self.fs);
+        self.bar.refresh();
+    }
+
+    /// Switches the path bar to typing a path.
+    pub fn edit_location(&mut self) {
+        let folder = self.history.current().to_owned();
+        self.bar.start_editing(&folder);
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.table.zoom()
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.table.set_zoom(zoom);
     }
 
     pub fn toggle_hidden(&mut self) {
@@ -126,11 +144,20 @@ impl Pane {
         for event in self.fs.poll(EVENTS_PER_FRAME) {
             self.tree.apply(event);
         }
+        self.bar.tick();
     }
 
     /// Draws the pane and returns what the application has to do.
     pub fn show(&mut self, ui: &mut Ui) -> Vec<PaneEvent> {
         let mut out = Vec::new();
+        let folder = self.history.current().to_owned();
+        let bar = egui::Panel::top("pathbar")
+            .show(ui, |ui| self.bar.show(ui, &folder))
+            .inner;
+        if let Some(PathBarEvent::Go(path)) = bar {
+            self.go(path);
+            self.table.focus();
+        }
         for event in self
             .table
             .show(ui, &mut self.tree, &mut self.fs, &mut self.icons)

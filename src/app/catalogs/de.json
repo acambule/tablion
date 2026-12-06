@@ -9,5 +9,9 @@
   "command.nav.forward": "Vorwärts",
   "command.nav.up": "Nach oben",
   "command.view.refresh": "Neu laden",
-  "command.view.hidden": "Versteckte Dateien anzeigen"
+  "command.view.hidden": "Versteckte Dateien anzeigen",
+  "command.nav.location": "Pfad eingeben",
+  "command.view.zoomIn": "Vergrößern",
+  "command.view.zoomOut": "Verkleinern",
+  "command.view.zoomReset": "Originalgröße"
 }

@@ -135,11 +135,24 @@ pub(crate) fn paint_icon(
     center: egui::Pos2,
     color: Color32,
 ) {
-    let size = if name.starts_with("tree.chevron") {
-        14.0
-    } else {
-        ICON
-    };
+    paint_icon_scaled(ui, icons, name, center, color, 1.0);
+}
+
+/// Like [`paint_icon`], `scale` times as big.
+pub(crate) fn paint_icon_scaled(
+    ui: &Ui,
+    icons: &mut IconManager,
+    name: &str,
+    center: egui::Pos2,
+    color: Color32,
+    scale: f32,
+) {
+    let size = scale
+        * if name.starts_with("tree.chevron") {
+            14.0
+        } else {
+            ICON
+        };
     if let Some(texture) = icons.texture(ui.ctx(), name, size) {
         paint_texture(
             ui,

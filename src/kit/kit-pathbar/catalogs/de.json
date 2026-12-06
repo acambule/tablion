@@ -1,0 +1,9 @@
+// Texte der Pfadleiste (Deutsch).
+{
+  "pathbar.more": "Frühere Ordner",
+  "pathbar.loading": "Wird gelesen …",
+  "pathbar.no_folders": "Keine Unterordner",
+  "pathbar.failed": "Nicht lesbar",
+  "pathbar.edit": "Pfad eingeben",
+  "pathbar.hint": "Pfad"
+}
