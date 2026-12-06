@@ -1172,6 +1172,14 @@ impl<A: Application> PanelHost for Panels<'_, A> {
             });
     }
 
+    fn owns_center(&self) -> bool {
+        self.app.owns_center()
+    }
+
+    fn center_ui(&mut self, ui: &mut egui::Ui) {
+        self.app.center_ui(ui, &mut self.cx);
+    }
+
     fn request_close(&mut self, id: &PanelId) -> bool {
         if self.app.unsaved().contains(id) {
             // The kit asks first and closes the tab after the answer.

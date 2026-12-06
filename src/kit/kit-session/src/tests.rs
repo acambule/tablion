@@ -307,3 +307,19 @@ fn a_session_of_a_newer_version_is_kept_too_and_few_copies_stay() {
         .count();
     assert_eq!(kept, 5);
 }
+
+#[test]
+fn write_text_keeps_generations() {
+    let (_, dir) = store("generations");
+    let path = dir.join("state.json");
+    for n in 1..=5 {
+        write_text(&path, &format!("v{n}"), 3).unwrap();
+    }
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(read("state.json"), "v5");
+    assert_eq!(read("state.json.bak1"), "v4");
+    assert_eq!(read("state.json.bak2"), "v3");
+    assert_eq!(read("state.json.bak3"), "v2");
+    assert!(!dir.join("state.json.bak4").exists());
+    assert!(!dir.join("state.json.tmp").exists());
+}

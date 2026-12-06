@@ -1,0 +1,17 @@
+[package]
+name = "tablion-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# State and behavior of Tablion without a user interface: what a tab remembers, and how the
+# groups are saved and brought back. File access is allowed here (it is not a UI crate), but
+# the application calls it from background tasks only, once the window is open.
+[lints]
+workspace = true
+
+[dependencies]
+kit-workspaces = { path = "../../kit/kit-workspaces" }
+kit-session = { path = "../../kit/kit-session" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

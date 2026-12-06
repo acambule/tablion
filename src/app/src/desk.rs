@@ -1,0 +1,1261 @@
+//! The desk: groups, panes and tabs of Tablion, and the live file panes of the tabs that are
+//! shown.
+//!
+//! The state of every tab is plain data (`TabState`, in `tablion-core`). Only the tab that is
+//! shown in a pane has a live `Pane` with its readers and watchers; a tab that is hidden gives
+//! its pane up and keeps what it needs to bring it back. The desk never touches files: saving
+//! is handed to the application as an [`Effect::Write`] for a background task.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use kit_app::egui::{self, Ui};
+use kit_app::{t, tf};
+use kit_icons::{IconManager, paint_icon};
+use kit_tasks::Wake;
+use kit_workspaces::{Closed, Place, Slot, Split, Tab, TabId, WorkspaceId};
+use kit_workspaces_view::{Event, GroupAction, TabAction, ViewColors, ViewHost, WorkspacesView};
+use tablion_core::{Groups, Loaded, Notice, SaveClock, Store, TabState, folder_title};
+use tablion_import::{Imported, Mode};
+
+use crate::pane::{Pane, PaneEvent, Summary};
+
+/// How many closed tabs can be brought back.
+const REOPEN_LIMIT: usize = 20;
+
+/// Icons a group can have until there is a dialog to choose any icon.
+const GROUP_ICONS: &[&str] = &[
+    "activity.files",
+    "activity.explorer",
+    "activity.history",
+    "activity.media",
+    "activity.notes",
+    "activity.references",
+    "activity.settings",
+];
+
+/// What the desk asks the application to do.
+#[derive(Debug)]
+pub enum Effect {
+    /// Open a file with the program of the system.
+    Open(PathBuf),
+    /// A command of the application, queued like a menu entry.
+    Command(String),
+    /// Read the session of the old version in the background and report it back.
+    ReadLegacy(PathBuf),
+    /// Tell the user.
+    Message(String),
+    /// Write the saved state in the background.
+    Write { store: Store, json: String },
+}
+
+/// A question the user has to answer before something is done.
+enum Dialog {
+    Rename {
+        group: WorkspaceId,
+        name: String,
+        icon: String,
+    },
+    Close {
+        group: WorkspaceId,
+    },
+    Import(ImportDialog),
+}
+
+/// What the import of the old session shows and what the user chose.
+struct ImportDialog {
+    path: String,
+    /// The path that was asked for last; an answer for another path is old.
+    asked: PathBuf,
+    state: ImportState,
+    mode: Mode,
+    chosen: Vec<bool>,
+}
+
+enum ImportState {
+    Reading,
+    Ready(Imported),
+    Failed(String),
+}
+
+/// Where the Python version kept its session: `$XDG_STATE_HOME/Tablion/Tablion/session.json`.
+fn legacy_session_path() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
+        .unwrap_or_else(|| PathBuf::from("/"));
+    base.join("Tablion").join("Tablion").join("session.json")
+}
+
+pub struct Desk {
+    groups: Groups,
+    live: HashMap<TabId, Pane>,
+    view: WorkspacesView,
+    closed: Vec<Closed<TabState>>,
+    clock: SaveClock,
+    store: Option<Store>,
+    /// `false` while saving would replace a file of a newer version.
+    may_save: bool,
+    /// The text handed over last, so that nothing is written twice.
+    saved: String,
+    /// What the user did with each live list at the last look, to notice a change.
+    marks: HashMap<TabId, (usize, Option<kit_fs::EntryId>, i32)>,
+    wake: Wake,
+    icons: IconManager,
+    dialog: Option<Dialog>,
+    home: PathBuf,
+    notice: Option<Notice>,
+}
+
+/// The part of the desk the view draws into: the live panes, and what they report.
+struct Host<'a> {
+    live: &'a mut HashMap<TabId, Pane>,
+    icons: &'a mut IconManager,
+    reports: Vec<(TabId, PaneEvent)>,
+}
+
+impl ViewHost<TabState> for Host<'_> {
+    fn tab_title(&self, tab: &Tab<TabState>) -> String {
+        folder_title(&tab.data.folder)
+    }
+
+    fn tab_tooltip(&self, tab: &Tab<TabState>) -> Option<String> {
+        Some(tab.data.folder.display().to_string())
+    }
+
+    fn paint_group_icon(&mut self, ui: &Ui, name: &str, rect: egui::Rect, color: egui::Color32) {
+        paint_icon(ui, self.icons, name, rect.center(), rect.width(), color);
+    }
+
+    fn pane_ui(
+        &mut self,
+        ui: &mut Ui,
+        _group: WorkspaceId,
+        _slot: Slot,
+        tab: &Tab<TabState>,
+        _focused: bool,
+    ) {
+        if let Some(pane) = self.live.get_mut(&tab.id) {
+            for event in pane.show(ui) {
+                self.reports.push((tab.id, event));
+            }
+        }
+    }
+}
+
+impl Desk {
+    /// The desk for what was loaded (or a first start without a store, in tests).
+    pub fn new(loaded: Option<Loaded>, store: Option<Store>, home: PathBuf, wake: Wake) -> Self {
+        let (groups, notice, may_save) = match loaded {
+            Some(l) => (l.groups, l.notice, l.may_save),
+            None => (
+                tablion_core::fresh(t("group.default"), home.clone()),
+                None,
+                true,
+            ),
+        };
+        let mut groups = groups;
+        // A group without a name (the one of a first start) gets the usual one.
+        let nameless: Vec<(WorkspaceId, String)> = groups
+            .groups()
+            .iter()
+            .filter(|g| g.name.is_empty())
+            .map(|g| (g.id, g.icon.clone()))
+            .collect();
+        for (id, icon) in nameless {
+            let _ = groups.rename_group(id, t("group.default"), icon);
+        }
+        Self {
+            groups,
+            live: HashMap::new(),
+            view: WorkspacesView::default(),
+            closed: Vec::new(),
+            clock: SaveClock::default(),
+            store,
+            may_save,
+            saved: String::new(),
+            marks: HashMap::new(),
+            wake,
+            icons: IconManager::new(),
+            dialog: None,
+            home,
+            notice,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn groups(&self) -> &Groups {
+        &self.groups
+    }
+
+    #[cfg(test)]
+    pub fn view(&self) -> &WorkspacesView {
+        &self.view
+    }
+
+    /// What the user has to be told about loading, once.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take().map(|n| {
+            t(match n {
+                Notice::Recovered => "notice.state_recovered",
+                Notice::Fresh => "notice.state_fresh",
+                Notice::TooNew => "notice.state_too_new",
+            })
+            .to_owned()
+        })
+    }
+
+    // ---- what is live ----
+
+    /// The tabs that are shown: the shown tab of every shown pane of the shown group.
+    fn visible(&self) -> Vec<TabId> {
+        let Some(group) = self.groups.active() else {
+            return Vec::new();
+        };
+        group
+            .shown()
+            .filter_map(|slot| group.pane(slot)?.active)
+            .collect()
+    }
+
+    /// The live pane of the tab that has the focus.
+    fn focused(&self) -> Option<(TabId, &Pane)> {
+        let id = self.groups.focused_tab()?.id;
+        self.live.get(&id).map(|p| (id, p))
+    }
+
+    fn focused_mut(&mut self) -> Option<(TabId, &mut Pane)> {
+        let id = self.groups.focused_tab()?.id;
+        self.live.get_mut(&id).map(|p| (id, p))
+    }
+
+    /// A shown pane has a tab, always: a pane that lost its last one gets a new tab, in every
+    /// group (a group that is not shown starts at the home folder).
+    fn fill_empty_panes(&mut self) {
+        let active = self.groups.active_id();
+        let look = self.groups.focused_tab().map(|t| t.data.sibling());
+        let empty: Vec<(WorkspaceId, Slot)> = self
+            .groups
+            .groups()
+            .iter()
+            .flat_map(|g| {
+                g.shown()
+                    .filter(|s| g.pane(*s).is_some_and(|p| p.tabs.is_empty()))
+                    .map(|s| (g.id, s))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for (group, slot) in empty {
+            let base = match (&look, group == active) {
+                (Some(look), true) => look.clone(),
+                _ => TabState::new(self.home.clone()),
+            };
+            let _ = self.groups.open_tab(
+                Place {
+                    group,
+                    slot,
+                    index: 0,
+                },
+                base,
+            );
+            self.clock.mark(Instant::now());
+        }
+    }
+
+    /// Gives up the panes of tabs that are not shown and makes the ones that are.
+    fn sync_live(&mut self) {
+        let visible = self.visible();
+        let hidden: Vec<TabId> = self
+            .live
+            .keys()
+            .filter(|id| !visible.contains(id))
+            .copied()
+            .collect();
+        for id in hidden {
+            if let Some(pane) = self.live.remove(&id) {
+                self.keep(id, &pane);
+            }
+            self.marks.remove(&id);
+        }
+        let focused = self.groups.focused_tab().map(|t| t.id);
+        for id in visible {
+            if self.live.contains_key(&id) {
+                continue;
+            }
+            let Some(tab) = self.groups.tab(id) else {
+                continue;
+            };
+            let mut pane = Pane::from_state(&tab.data, self.wake.clone());
+            if Some(id) == focused {
+                pane.focus();
+            }
+            self.live.insert(id, pane);
+        }
+        for (id, pane) in &mut self.live {
+            pane.pinned = self.groups.tab(*id).is_some_and(|t| t.pinned);
+        }
+    }
+
+    /// Takes what a pane knows into the state of its tab (with selection and scroll position).
+    fn keep(&mut self, id: TabId, pane: &Pane) {
+        if let Some(tab) = self.groups.tab_mut(id) {
+            let state = pane.state(true);
+            if tab.data != state {
+                tab.data = state;
+                self.clock.mark(Instant::now());
+            }
+        }
+    }
+
+    /// Notices what the live panes did: a folder, a view, a selection.
+    fn watch(&mut self, now: Instant) {
+        let ids: Vec<TabId> = self.live.keys().copied().collect();
+        for id in ids {
+            let Some(pane) = self.live.get(&id) else {
+                continue;
+            };
+            let state = pane.state(false);
+            let marks = pane.marks();
+            let mut changed = self.marks.insert(id, marks) != Some(marks);
+            if let Some(tab) = self.groups.tab_mut(id)
+                && !tab.data.same_place_and_look(&state)
+            {
+                tab.data = TabState {
+                    selected: tab.data.selected.clone(),
+                    scroll: tab.data.scroll,
+                    ..state
+                };
+                changed = true;
+            }
+            if changed {
+                self.clock.mark(now);
+            }
+        }
+    }
+
+    /// Opens a folder in a new tab of the shown pane (the folder of the command line).
+    pub fn open_folder(&mut self, folder: PathBuf) {
+        let group = self.groups.active_id();
+        let slot = self.groups.active().map_or(Slot(0), |g| g.active);
+        let data = self
+            .groups
+            .focused_tab()
+            .map(|t| t.data.at(folder.clone()))
+            .unwrap_or_else(|| TabState::new(folder));
+        if let Ok(id) = self.groups.open_tab_after_active(group, slot, data) {
+            self.activated(id);
+        }
+    }
+
+    // ---- per frame ----
+
+    /// Draws the desk into `ui` and carries out what the user asked for.
+    pub fn show(&mut self, ui: &mut Ui) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        self.fill_empty_panes();
+        self.sync_live();
+        let colors = ViewColors::from_visuals(ui.visuals());
+        let mut host = Host {
+            live: &mut self.live,
+            icons: &mut self.icons,
+            reports: Vec::new(),
+        };
+        let events = self.view.show(ui, &self.groups, &mut host, &colors);
+        let reports = host.reports;
+        for (tab, report) in reports {
+            self.report(tab, report, &mut effects);
+        }
+        for event in events {
+            self.apply(event, &mut effects);
+        }
+        effects
+    }
+
+    /// Once a frame, before drawing: takes in what the readers found, notices changes and hands
+    /// over the state to be saved when it is time.
+    pub fn tick(&mut self, ctx: &egui::Context, now: Instant) -> Vec<Effect> {
+        for pane in self.live.values_mut() {
+            pane.tick();
+        }
+        self.watch(now);
+        let mut effects = Vec::new();
+        if self.clock.due(now) {
+            effects.extend(self.write_now());
+        } else if let Some(wait) = self.clock.wait(now) {
+            ctx.request_repaint_after(wait);
+        }
+        effects
+    }
+
+    /// The state to save, as text for a background task; `None` if there is nothing to write.
+    fn write_now(&mut self) -> Option<Effect> {
+        self.clock.saved();
+        let store = self.store.clone().filter(|_| self.may_save)?;
+        let ids: Vec<TabId> = self.live.keys().copied().collect();
+        for id in ids {
+            if let Some(pane) = self.live.remove(&id) {
+                self.keep(id, &pane);
+                self.live.insert(id, pane);
+            }
+        }
+        let json = self.groups.to_json();
+        if json == self.saved {
+            return None;
+        }
+        self.saved.clone_from(&json);
+        Some(Effect::Write { store, json })
+    }
+
+    /// The state to write when the window closes, if it changed since the last write.
+    pub fn final_write(&mut self) -> Option<Effect> {
+        self.write_now()
+    }
+
+    // ---- reports of panes ----
+
+    fn report(&mut self, tab: TabId, report: PaneEvent, effects: &mut Vec<Effect>) {
+        match report {
+            PaneEvent::Open(path) => effects.push(Effect::Open(path)),
+            PaneEvent::Command(command) => effects.push(Effect::Command(command.to_owned())),
+            PaneEvent::NewTab(path) => self.open_next_to(tab, path),
+        }
+    }
+
+    /// Opens a tab behind another, in a folder, with the look of the other.
+    fn open_next_to(&mut self, tab: TabId, folder: PathBuf) {
+        let Some((group, slot)) = self.groups.find(tab) else {
+            return;
+        };
+        let Some(data) = self.groups.tab(tab).map(|t| t.data.at(folder)) else {
+            return;
+        };
+        let index = self
+            .groups
+            .group(group)
+            .and_then(|g| g.pane(slot))
+            .and_then(|p| p.index_of(tab))
+            .map_or(0, |i| i + 1);
+        if let Ok(id) = self.groups.open_tab(Place { group, slot, index }, data) {
+            self.activated(id);
+        }
+    }
+
+    /// A tab became the shown one: its list gets the keyboard.
+    fn activated(&mut self, id: TabId) {
+        if let Some(pane) = self.live.get_mut(&id) {
+            pane.focus();
+        }
+        self.clock.mark(Instant::now());
+    }
+
+    // ---- events of the view ----
+
+    fn apply(&mut self, event: Event, effects: &mut Vec<Effect>) {
+        self.clock.mark(Instant::now());
+        match event {
+            Event::ActivateTab(id) => {
+                let _ = self.groups.activate_tab(id);
+                self.activated(id);
+            }
+            Event::FocusPane(group, slot) => {
+                let _ = self.groups.focus(group, slot);
+                if let Some(id) = self.groups.focused_tab().map(|t| t.id) {
+                    self.activated(id);
+                }
+            }
+            Event::NewTab(group, slot) => self.new_tab(group, slot),
+            Event::Tab(id, action) => self.tab_action(id, action),
+            Event::MoveTab { tab, to } => {
+                let _ = self.groups.move_tab(tab, to);
+            }
+            Event::ActivateGroup(id) => {
+                let _ = self.groups.activate_group(id);
+            }
+            Event::NewGroup => self.new_group(false),
+            Event::Group(id, action) => self.group_action(id, action),
+            Event::MoveGroup { group, index } => {
+                let _ = self.groups.move_group(group, index);
+            }
+            Event::SetSplit(group, split) => {
+                let _ = self.groups.set_split(group, split);
+            }
+        }
+        let _ = effects;
+    }
+
+    fn new_tab(&mut self, group: WorkspaceId, slot: Slot) {
+        let data = self
+            .groups
+            .group(group)
+            .and_then(|g| g.pane(slot))
+            .and_then(|p| p.active_tab())
+            .map(|t| t.data.sibling())
+            .unwrap_or_else(|| TabState::new(self.home.clone()));
+        if let Ok(id) = self.groups.open_tab_after_active(group, slot, data) {
+            let _ = self.groups.focus(group, slot);
+            self.activated(id);
+        }
+    }
+
+    fn close_tab(&mut self, id: TabId) {
+        // The pane is asked for what it knows, so that a closed tab comes back as it was.
+        if let Some(pane) = self.live.remove(&id) {
+            self.keep(id, &pane);
+        }
+        if let Ok(closed) = self.groups.close_tab(id) {
+            self.closed.push(closed);
+            if self.closed.len() > REOPEN_LIMIT {
+                self.closed.remove(0);
+            }
+        }
+        if let Some(new) = self.groups.focused_tab().map(|t| t.id) {
+            self.activated(new);
+        }
+    }
+
+    fn tab_action(&mut self, id: TabId, action: TabAction) {
+        let Some((group, slot)) = self.groups.find(id) else {
+            return;
+        };
+        let pane_tabs: Vec<(TabId, bool)> = self
+            .groups
+            .group(group)
+            .and_then(|g| g.pane(slot))
+            .map(|p| p.tabs.iter().map(|t| (t.id, t.pinned)).collect())
+            .unwrap_or_default();
+        let position = pane_tabs.iter().position(|(t, _)| *t == id).unwrap_or(0);
+        match action {
+            TabAction::Close => self.close_tab(id),
+            TabAction::CloseOthers => {
+                for (other, pinned) in &pane_tabs {
+                    if *other != id && !pinned {
+                        self.close_tab(*other);
+                    }
+                }
+            }
+            TabAction::CloseToRight => {
+                for (other, pinned) in pane_tabs.iter().skip(position + 1) {
+                    if !pinned {
+                        self.close_tab(*other);
+                    }
+                }
+            }
+            TabAction::TogglePin => {
+                let pinned = self.groups.tab(id).is_some_and(|t| t.pinned);
+                let _ = self.groups.set_pinned(id, !pinned);
+            }
+            TabAction::Duplicate => {
+                if let Some(pane) = self.live.get(&id) {
+                    let state = pane.state(true);
+                    if let Some(tab) = self.groups.tab_mut(id) {
+                        tab.data = state;
+                    }
+                }
+                if let Some(data) = self.groups.tab(id).map(|t| t.data.clone()) {
+                    let place = Place {
+                        group,
+                        slot,
+                        index: position + 1,
+                    };
+                    if let Ok(new) = self.groups.open_tab(place, data) {
+                        self.activated(new);
+                    }
+                }
+            }
+            TabAction::MoveToGroup(target) => {
+                if let Some(g) = self.groups.group(target) {
+                    let slot = g.active;
+                    let index = g.pane(slot).map_or(0, |p| p.tabs.len());
+                    let _ = self.groups.move_tab(
+                        id,
+                        Place {
+                            group: target,
+                            slot,
+                            index,
+                        },
+                    );
+                }
+            }
+            TabAction::MoveToNewGroup => {
+                let name = self.next_group_name();
+                let target = self.groups.add_group(name, "");
+                let _ = self.groups.move_tab(
+                    id,
+                    Place {
+                        group: target,
+                        slot: Slot(0),
+                        index: 0,
+                    },
+                );
+            }
+        }
+    }
+
+    // ---- groups ----
+
+    fn next_group_name(&self) -> String {
+        tf(
+            "group.name",
+            &[("number", &self.groups.groups().len().to_string())],
+        )
+    }
+
+    /// A new group with a tab where the shown tab is, or with copies of all tabs.
+    fn new_group(&mut self, copy_tabs: bool) {
+        self.sync_states_for_copy();
+        let from = self.groups.active_id();
+        if copy_tabs {
+            let name = self
+                .groups
+                .active()
+                .map(|g| tf("group.copy_name", &[("name", &g.name)]))
+                .unwrap_or_default();
+            let icon = self
+                .groups
+                .active()
+                .map(|g| g.icon.clone())
+                .unwrap_or_default();
+            let _ = self.groups.duplicate_group(from, name, icon);
+            return;
+        }
+        let data = self
+            .groups
+            .focused_tab()
+            .map(|t| t.data.sibling())
+            .unwrap_or_else(|| TabState::new(self.home.clone()));
+        let name = self.next_group_name();
+        let id = self.groups.add_group(name, "");
+        let _ = self.groups.open_tab(
+            Place {
+                group: id,
+                slot: Slot(0),
+                index: 0,
+            },
+            data,
+        );
+    }
+
+    /// Before tabs are copied, their states must be what the panes show.
+    fn sync_states_for_copy(&mut self) {
+        let ids: Vec<TabId> = self.live.keys().copied().collect();
+        for id in ids {
+            if let Some(pane) = self.live.remove(&id) {
+                self.keep(id, &pane);
+                self.live.insert(id, pane);
+            }
+        }
+    }
+
+    /// Moves all tabs of the first group into a new group; the first group starts over. This is
+    /// "Group" (Ctrl+G).
+    fn group_the_tabs(&mut self) {
+        let Some(first) = self.groups.groups().first().map(|g| g.id) else {
+            return;
+        };
+        if self.groups.active_id() != first {
+            return;
+        }
+        let moves: Vec<(TabId, Slot, usize)> = self
+            .groups
+            .group(first)
+            .map(|g| {
+                g.panes
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(i, p)| {
+                        p.tabs
+                            .iter()
+                            .enumerate()
+                            .map(move |(n, t)| (t.id, Slot(i as u8), n))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if moves.is_empty() {
+            return;
+        }
+        let (split, active, shown) = match self.groups.group(first) {
+            Some(g) => (
+                g.split,
+                g.active,
+                g.panes.iter().map(|p| p.active).collect::<Vec<_>>(),
+            ),
+            None => return,
+        };
+        let name = self.next_group_name();
+        let target = self.groups.add_group(name, "");
+        let _ = self.groups.set_split(target, split);
+        for (tab, slot, index) in moves {
+            let _ = self.groups.move_tab(
+                tab,
+                Place {
+                    group: target,
+                    slot,
+                    index,
+                },
+            );
+        }
+        // The order and the shown tabs are those of the first group.
+        for (slot, tab) in shown.into_iter().enumerate() {
+            if let (Some(tab), Some(g)) = (tab, self.groups.group_mut(target))
+                && let Some(p) = g.pane_mut(Slot(slot as u8))
+            {
+                p.active = Some(tab);
+            }
+        }
+        let _ = self.groups.focus(target, active);
+        let _ = self.groups.set_split(first, Split::One);
+    }
+
+    fn group_action(&mut self, id: WorkspaceId, action: GroupAction) {
+        match action {
+            GroupAction::Rename => {
+                if let Some(g) = self.groups.group(id) {
+                    self.dialog = Some(Dialog::Rename {
+                        group: id,
+                        name: g.name.clone(),
+                        icon: g.icon.clone(),
+                    });
+                }
+            }
+            GroupAction::Close => {
+                if self.groups.groups().len() > 1 {
+                    self.dialog = Some(Dialog::Close { group: id });
+                }
+            }
+            GroupAction::Duplicate => {
+                let _ = self.groups.activate_group(id);
+                self.new_group(true);
+            }
+        }
+    }
+
+    // ---- commands ----
+
+    /// Whether a command of the desk can be used now; `None` if it is not one of them.
+    pub fn enabled(&self, command: &str) -> Option<bool> {
+        let group = self.groups.active();
+        let pane_tabs = group
+            .and_then(|g| g.active_pane())
+            .map_or(0, |p| p.tabs.len());
+        Some(match command {
+            "tab.new" | "tab.pin" | "app.closeTab" => self.groups.focused_tab().is_some(),
+            "tab.reopen" => !self.closed.is_empty(),
+            "app.nextTab" | "app.previousTab" => pane_tabs > 1,
+            "app.closeAllTabs" => false,
+            "group.group" => {
+                self.groups.groups().first().map(|g| g.id) == Some(self.groups.active_id())
+                    && self.groups.tab_count() > 0
+            }
+            "group.new" | "group.copy" | "group.rename" | "session.import" => true,
+            "group.close" => self.groups.groups().len() > 1,
+            "split.one" | "split.two" | "split.four" | "split.toggle" => true,
+            "pane.next" => group.is_some_and(|g| g.split != Split::One),
+            _ => return None,
+        })
+    }
+
+    pub fn checked(&self, command: &str) -> Option<bool> {
+        let split = self.groups.active().map(|g| g.split)?;
+        match command {
+            "split.one" => Some(split == Split::One),
+            "split.two" => Some(split == Split::Two),
+            "split.four" => Some(split == Split::Four),
+            "tab.pin" => Some(self.groups.focused_tab().is_some_and(|t| t.pinned)),
+            _ => self.focused()?.1.checked(command),
+        }
+    }
+
+    /// Whether the list of the focused pane has the keyboard.
+    pub fn files_focus(&self) -> bool {
+        self.focused().is_some_and(|(_, p)| p.focused())
+    }
+
+    pub fn summary(&self) -> Option<Summary> {
+        self.focused().map(|(_, p)| p.summary())
+    }
+
+    pub fn pane_enabled(&self, command: &str) -> Option<bool> {
+        match self.focused() {
+            Some((_, p)) => p.enabled(command),
+            None => Some(false),
+        }
+    }
+
+    /// Runs a command; `false` if it is not one of the desk or its panes.
+    pub fn run(&mut self, command: &str, effects: &mut Vec<Effect>) -> bool {
+        let active = self.groups.active_id();
+        let slot = self.groups.active().map_or(Slot(0), |g| g.active);
+        match command {
+            "tab.new" => self.new_tab(active, slot),
+            "tab.reopen" => self.reopen(),
+            "tab.pin" => {
+                if let Some(tab) = self.groups.focused_tab().map(|t| (t.id, t.pinned)) {
+                    let _ = self.groups.set_pinned(tab.0, !tab.1);
+                }
+            }
+            "app.closeTab" => {
+                if let Some(id) = self.groups.focused_tab().map(|t| t.id) {
+                    self.close_tab(id);
+                }
+            }
+            "app.nextTab" => self.cycle_tab(1),
+            "app.previousTab" => self.cycle_tab(-1),
+            "app.closeAllTabs" => {}
+            "group.group" => self.group_the_tabs(),
+            "group.new" => self.new_group(false),
+            "group.copy" => self.new_group(true),
+            "group.rename" => self.group_action(active, GroupAction::Rename),
+            "group.close" => self.group_action(active, GroupAction::Close),
+            "split.one" => {
+                let _ = self.groups.set_split(active, Split::One);
+            }
+            "split.two" => {
+                let _ = self.groups.set_split(active, Split::Two);
+            }
+            "split.four" => {
+                let _ = self.groups.set_split(active, Split::Four);
+            }
+            "split.toggle" => {
+                if let Some(g) = self.groups.active() {
+                    let to = if g.split == Split::One {
+                        g.last_split
+                    } else {
+                        Split::One
+                    };
+                    let _ = self.groups.set_split(active, to);
+                }
+            }
+            "pane.next" => self.next_pane(),
+            "session.import" => self.start_import(legacy_session_path(), effects),
+            _ => return self.run_in_pane(command, effects),
+        }
+        self.clock.mark(Instant::now());
+        true
+    }
+
+    fn run_in_pane(&mut self, command: &str, effects: &mut Vec<Effect>) -> bool {
+        let Some((id, pane)) = self.focused_mut() else {
+            return false;
+        };
+        if !pane.run(command) {
+            return false;
+        }
+        for event in pane.take_events() {
+            self.report(id, event, effects);
+        }
+        true
+    }
+
+    fn reopen(&mut self) {
+        let Some(mut closed) = self.closed.pop() else {
+            return;
+        };
+        // The group may be gone: then the tab goes where the user is.
+        if self.groups.group(closed.place.group).is_none() {
+            closed.place = Place {
+                group: self.groups.active_id(),
+                slot: self.groups.active().map_or(Slot(0), |g| g.active),
+                index: usize::MAX,
+            };
+        }
+        if let Ok(id) = self.groups.reopen(closed) {
+            self.activated(id);
+        }
+    }
+
+    fn cycle_tab(&mut self, step: isize) {
+        let Some(pane) = self.groups.active().and_then(|g| g.active_pane()) else {
+            return;
+        };
+        let Some(active) = pane.active.and_then(|a| pane.index_of(a)) else {
+            return;
+        };
+        let n = pane.tabs.len() as isize;
+        if n < 2 {
+            return;
+        }
+        let next = (active as isize + step).rem_euclid(n) as usize;
+        if let Some(id) = pane.tabs.get(next).map(|t| t.id) {
+            let _ = self.groups.activate_tab(id);
+            self.activated(id);
+        }
+    }
+
+    fn next_pane(&mut self) {
+        let Some(group) = self.groups.active() else {
+            return;
+        };
+        let count = group.split.count();
+        let next = Slot(((usize::from(group.active.0) + 1) % count) as u8);
+        let id = group.id;
+        let _ = self.groups.focus(id, next);
+        if let Some(tab) = self.groups.focused_tab().map(|t| t.id) {
+            self.activated(tab);
+        }
+    }
+
+    // ---- import of the old session ----
+
+    /// Opens the dialog of the import and asks for the file to be read.
+    fn start_import(&mut self, path: PathBuf, effects: &mut Vec<Effect>) {
+        effects.push(Effect::ReadLegacy(path.clone()));
+        self.dialog = Some(Dialog::Import(ImportDialog {
+            path: path.display().to_string(),
+            asked: path,
+            state: ImportState::Reading,
+            mode: Mode::Append,
+            chosen: Vec::new(),
+        }));
+    }
+
+    /// The answer of the background reader of the old session.
+    pub fn legacy_loaded(&mut self, path: &std::path::Path, result: Result<Imported, String>) {
+        let Some(Dialog::Import(d)) = &mut self.dialog else {
+            return;
+        };
+        if d.asked != path {
+            return;
+        }
+        d.state = match result {
+            Ok(imported) => {
+                d.chosen = imported.groups.iter().map(|g| g.default_selected).collect();
+                ImportState::Ready(imported)
+            }
+            Err(e) => ImportState::Failed(e),
+        };
+    }
+
+    /// Puts the chosen groups in; returns the message for the user.
+    fn finish_import(&mut self, d: &ImportDialog) -> Option<String> {
+        let ImportState::Ready(imported) = &d.state else {
+            return None;
+        };
+        // Keep what the panes know, so that the groups that stay are as the user left them.
+        self.sync_states_for_copy();
+        let base = if d.mode == Mode::Append {
+            self.groups.groups().len()
+        } else {
+            0
+        };
+        let (groups, tabs) =
+            tablion_import::apply(&mut self.groups, imported, &d.chosen, d.mode, |n| {
+                tf("group.name", &[("number", &(base + n).to_string())])
+            });
+        if groups == 0 {
+            return None;
+        }
+        if d.mode == Mode::Replace {
+            self.live.clear();
+            self.marks.clear();
+            self.closed.clear();
+        }
+        self.clock.mark(Instant::now());
+        let mut text = tf(
+            "import.done",
+            &[("groups", &groups.to_string()), ("tabs", &tabs.to_string())],
+        );
+        if imported.skipped > 0 {
+            text = format!(
+                "{text} {}",
+                tf(
+                    "import.skipped",
+                    &[("count", &imported.skipped.to_string())]
+                )
+            );
+        }
+        Some(text)
+    }
+
+    // ---- dialogs ----
+
+    /// Draws the questions of the desk.
+    pub fn overlay(&mut self, ctx: &egui::Context) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let Some(dialog) = self.dialog.take() else {
+            return effects;
+        };
+        self.dialog = match dialog {
+            Dialog::Rename {
+                group,
+                mut name,
+                mut icon,
+            } => {
+                let mut answer = None;
+                let modal =
+                    egui::Modal::new(egui::Id::new("tablion_rename_group")).show(ctx, |ui| {
+                        ui.set_width(320.0);
+                        ui.heading(t("group.rename.title"));
+                        ui.add_space(6.0);
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY),
+                        );
+                        edit.request_focus();
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .selectable_label(icon.is_empty(), t("group.rename.no_icon"))
+                                .clicked()
+                            {
+                                icon.clear();
+                            }
+                            for candidate in GROUP_ICONS {
+                                let (rect, response) = ui.allocate_exact_size(
+                                    egui::vec2(26.0, 26.0),
+                                    egui::Sense::click(),
+                                );
+                                if icon == *candidate {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        4.0,
+                                        ui.visuals().selection.bg_fill,
+                                    );
+                                } else if response.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        4.0,
+                                        ui.visuals().widgets.hovered.weak_bg_fill,
+                                    );
+                                }
+                                paint_icon(
+                                    ui,
+                                    &mut self.icons,
+                                    candidate,
+                                    rect.center(),
+                                    16.0,
+                                    ui.visuals().text_color(),
+                                );
+                                if response.clicked() {
+                                    icon = (*candidate).to_owned();
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.button(t("dialog.ok")).clicked() || enter {
+                                answer = Some(true);
+                            }
+                            if ui.button(t("dialog.cancel")).clicked() {
+                                answer = Some(false);
+                            }
+                        });
+                    });
+                if modal.should_close() {
+                    answer = Some(false);
+                }
+                match answer {
+                    Some(true) => {
+                        if !name.trim().is_empty() {
+                            let _ = self.groups.rename_group(group, name.trim(), icon);
+                            self.clock.mark(Instant::now());
+                        }
+                        None
+                    }
+                    Some(false) => None,
+                    None => Some(Dialog::Rename { group, name, icon }),
+                }
+            }
+            Dialog::Import(mut d) => {
+                let mut answer = None;
+                let mut reread = false;
+                let existing = self.groups.groups().len();
+                let modal = egui::Modal::new(egui::Id::new("tablion_import")).show(ctx, |ui| {
+                    ui.set_width(420.0);
+                    ui.heading(t("import.title"));
+                    ui.add_space(4.0);
+                    ui.label(t("import.intro"));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(&mut d.path)
+                                .desired_width(ui.available_width() - 90.0),
+                        );
+                        let enter =
+                            edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button(t("import.reload")).clicked() || enter {
+                            reread = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                    match &d.state {
+                        ImportState::Reading => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(t("import.reading"));
+                            });
+                        }
+                        ImportState::Failed(e) => {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                tf("import.failed", &[("reason", e)]),
+                            );
+                        }
+                        ImportState::Ready(imported) => {
+                            let tabs: usize = imported.groups.iter().map(|g| g.tab_count()).sum();
+                            ui.label(tf(
+                                "import.found",
+                                &[
+                                    ("groups", &imported.groups.len().to_string()),
+                                    ("tabs", &tabs.to_string()),
+                                ],
+                            ));
+                            if imported.skipped > 0 {
+                                ui.weak(tf(
+                                    "import.skipped",
+                                    &[("count", &imported.skipped.to_string())],
+                                ));
+                            }
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .show(ui, |ui| {
+                                    for (i, g) in imported.groups.iter().enumerate() {
+                                        let name = g
+                                            .name
+                                            .clone()
+                                            .unwrap_or_else(|| t("group.default").to_owned());
+                                        let label = tf(
+                                            "import.group",
+                                            &[
+                                                ("name", &name),
+                                                ("count", &g.tab_count().to_string()),
+                                            ],
+                                        );
+                                        if let Some(on) = d.chosen.get_mut(i) {
+                                            ui.add_enabled(
+                                                g.tab_count() > 0,
+                                                egui::Checkbox::new(on, label),
+                                            );
+                                        }
+                                    }
+                                });
+                            ui.add_space(6.0);
+                            ui.radio_value(&mut d.mode, Mode::Append, t("import.append"));
+                            ui.radio_value(&mut d.mode, Mode::Replace, t("import.replace"));
+                            if d.mode == Mode::Replace {
+                                ui.colored_label(
+                                    ui.visuals().warn_fg_color,
+                                    tf(
+                                        "import.replace_warning",
+                                        &[("count", &existing.to_string())],
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let ready =
+                            matches!(d.state, ImportState::Ready(_)) && d.chosen.iter().any(|c| *c);
+                        if ui
+                            .add_enabled(ready, egui::Button::new(t("import.start")))
+                            .clicked()
+                        {
+                            answer = Some(true);
+                        }
+                        if ui.button(t("dialog.cancel")).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                if modal.should_close() {
+                    answer = Some(false);
+                }
+                if reread {
+                    d.asked = PathBuf::from(d.path.trim());
+                    d.state = ImportState::Reading;
+                    effects.push(Effect::ReadLegacy(d.asked.clone()));
+                }
+                match answer {
+                    Some(true) => match self.finish_import(&d) {
+                        Some(text) => {
+                            effects.push(Effect::Message(text));
+                            None
+                        }
+                        None => Some(Dialog::Import(d)),
+                    },
+                    Some(false) => None,
+                    None => Some(Dialog::Import(d)),
+                }
+            }
+            Dialog::Close { group } => {
+                let Some(g) = self.groups.group(group) else {
+                    return effects;
+                };
+                let tabs: usize = g.panes.iter().map(|p| p.tabs.len()).sum();
+                let ask = tf(
+                    "group.close.ask",
+                    &[("name", &g.name), ("count", &tabs.to_string())],
+                );
+                let mut answer = None;
+                let modal =
+                    egui::Modal::new(egui::Id::new("tablion_close_group")).show(ctx, |ui| {
+                        ui.set_width(320.0);
+                        ui.heading(t("group.close.title"));
+                        ui.add_space(6.0);
+                        ui.label(ask);
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button(t("group.close.confirm")).clicked() {
+                                answer = Some(true);
+                            }
+                            if ui.button(t("dialog.cancel")).clicked() {
+                                answer = Some(false);
+                            }
+                        });
+                    });
+                if modal.should_close() {
+                    answer = Some(false);
+                }
+                match answer {
+                    Some(true) => {
+                        let _ = self.groups.remove_group(group);
+                        self.clock.mark(Instant::now());
+                        None
+                    }
+                    Some(false) => None,
+                    None => Some(Dialog::Close { group }),
+                }
+            }
+        };
+        effects
+    }
+
+    /// Opens the import for a file of the test, and answers it with `result` as the reader would.
+    #[cfg(test)]
+    pub fn import_for_test(&mut self, path: &std::path::Path, result: Result<Imported, String>) {
+        let mut effects = Vec::new();
+        self.start_import(path.to_owned(), &mut effects);
+        assert!(matches!(effects.as_slice(), [Effect::ReadLegacy(p)] if p == path));
+        self.legacy_loaded(path, result);
+    }
+
+    /// Chooses what the dialog would offer and imports.
+    #[cfg(test)]
+    pub fn import_chosen_for_test(&mut self, mode: Mode, chosen: Vec<bool>) -> Option<String> {
+        let Some(Dialog::Import(mut d)) = self.dialog.take() else {
+            return None;
+        };
+        d.mode = mode;
+        d.chosen = chosen;
+        self.finish_import(&d)
+    }
+
+    #[cfg(test)]
+    pub fn rows(&self) -> &[kit_fs::Row] {
+        self.focused().map_or(&[], |(_, p)| p.rows())
+    }
+
+    #[cfg(test)]
+    pub fn folder(&self) -> Option<&std::path::Path> {
+        self.focused().map(|(_, p)| p.folder())
+    }
+
+    #[cfg(test)]
+    pub fn live_count(&self) -> usize {
+        self.live.len()
+    }
+}

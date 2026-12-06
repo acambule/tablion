@@ -184,6 +184,7 @@ pub struct GridState {
     scroll_to: Option<EntryId>,
     pending_select: Option<PathBuf>,
     scroll_top: bool,
+    pending_restore: Option<(Vec<PathBuf>, f32)>,
     last_offset: egui::Vec2,
     last_view: Rect,
     layout: Layout,
@@ -203,6 +204,7 @@ impl Default for GridState {
             scroll_to: None,
             pending_select: None,
             scroll_top: false,
+            pending_restore: None,
             last_offset: egui::Vec2::ZERO,
             last_view: Rect::NOTHING,
             layout: Layout::new(GridMode::Icons, 1.0, vec2(100.0, 100.0), 0),
@@ -241,6 +243,19 @@ impl GridState {
         self.pending_select = select;
     }
 
+    /// Like [`TableState::restore`](crate::TableState::restore).
+    pub fn restore(&mut self, selected: Vec<PathBuf>, scroll: f32) {
+        self.pending_restore = Some((selected, scroll));
+    }
+
+    /// How far the view is scrolled along its direction, in points.
+    pub fn scroll(&self) -> f32 {
+        match self.mode {
+            GridMode::Icons => self.last_offset.y,
+            GridMode::Compact => self.last_offset.x,
+        }
+    }
+
     pub fn selected_paths(&self, tree: &FolderTree) -> Vec<PathBuf> {
         tree.rows_cached()
             .iter()
@@ -273,7 +288,7 @@ impl GridState {
         }
 
         let body = ui.available_rect_before_wrap();
-        let id = egui::Id::new(GRID_ID);
+        let id = ui.id().with(GRID_ID);
         let response = ui.interact(body, id, Sense::click_and_drag());
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
@@ -314,6 +329,28 @@ impl GridState {
         }
         if std::mem::take(&mut self.scroll_top) {
             scroll = scroll.scroll_offset(vec2(0.0, 0.0));
+        }
+        if let Some((paths, offset)) = self.pending_restore.take() {
+            if tree.busy() {
+                self.pending_restore = Some((paths, offset));
+            } else {
+                let mut first = true;
+                for path in &paths {
+                    if let Some(row) = rows.iter().find(|r| &r.path == path) {
+                        let mods = Mods {
+                            ctrl: !first,
+                            shift: false,
+                        };
+                        self.selection.click(&[row.id], row.id, mods);
+                        first = false;
+                    }
+                }
+                let offset = offset.max(0.0);
+                scroll = scroll.scroll_offset(match self.mode {
+                    GridMode::Icons => vec2(0.0, offset),
+                    GridMode::Compact => vec2(offset, 0.0),
+                });
+            }
         }
         if let Some(target) = self.scroll_to.take()
             && let Some(i) = rows.iter().position(|r| r.id == target)

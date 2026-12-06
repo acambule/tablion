@@ -11,6 +11,7 @@ use kit_fs::{Excludes, FolderTree, Fs, Sort, SortKey, Status};
 use kit_icons::{BUTTON, IconManager, icon_button};
 use kit_pathbar::{PathBar, PathBarEvent};
 use kit_tasks::Wake;
+use tablion_core::TabState;
 
 /// Answers of the readers taken in per frame.
 const EVENTS_PER_FRAME: usize = 256;
@@ -22,6 +23,8 @@ pub enum PaneEvent {
     Open(PathBuf),
     /// A button of the pane: the application queues this command.
     Command(&'static str),
+    /// The pane is pinned and was asked to go elsewhere: the application opens a new tab there.
+    NewTab(PathBuf),
 }
 
 /// How often a folder that cannot be watched is read again.
@@ -69,6 +72,10 @@ impl ViewMode {
 }
 
 pub struct Pane {
+    /// A pinned tab stays where it is: going elsewhere opens a new tab (`PaneEvent::NewTab`).
+    pub pinned: bool,
+    /// What happened outside of drawing (a command), for the application to take.
+    events: Vec<PaneEvent>,
     fs: Fs,
     tree: FolderTree,
     pub table: TableState,
@@ -86,6 +93,8 @@ pub struct Pane {
 impl Pane {
     pub fn new(start: PathBuf, wake: Wake) -> Self {
         let mut pane = Self {
+            pinned: false,
+            events: Vec::new(),
             bar: PathBar::new(wake.clone()),
             fs: Fs::new(wake),
             tree: FolderTree::new(start.clone(), Excludes::default(), false),
@@ -104,20 +113,109 @@ impl Pane {
         pane
     }
 
+    /// A pane that shows what a tab remembered.
+    pub fn from_state(state: &TabState, wake: Wake) -> Self {
+        let mut pane = Self::new(state.folder.clone(), wake);
+        pane.history = History::from_parts(
+            state.back.clone(),
+            state.folder.clone(),
+            state.forward.clone(),
+        );
+        pane.show_hidden = state.hidden_files;
+        pane.tree.set_show_hidden(state.hidden_files);
+        if let Some(view) = ViewMode::from_name(&state.view) {
+            pane.set_view(view);
+        }
+        pane.set_sort(Sort {
+            key: sort_key_from_name(&state.sort_key),
+            descending: state.sort_descending,
+        });
+        pane.hide_columns(
+            &state
+                .hidden_columns
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        pane.set_zoom(
+            state
+                .zoom
+                .clamp(kit_fileview::MIN_ZOOM, kit_fileview::MAX_ZOOM),
+        );
+        pane.table.restore(state.selected.clone(), state.scroll);
+        pane.grid.restore(state.selected.clone(), state.scroll);
+        pane
+    }
+
+    /// What a tab has to remember of this pane. With `full` the selection and the scroll
+    /// position are included, which costs a walk over the rows: take them when saving or when
+    /// the pane is given up, not every frame.
+    pub fn state(&self, full: bool) -> TabState {
+        let (back, current, forward) = self.history.parts();
+        let (selected, scroll) = match (full, self.view) {
+            (false, _) => (Vec::new(), 0.0),
+            (true, ViewMode::Details) => {
+                (self.table.selected_paths(&self.tree), self.table.scroll())
+            }
+            (true, _) => (self.grid.selected_paths(&self.tree), self.grid.scroll()),
+        };
+        TabState {
+            back: back.to_vec(),
+            folder: current.to_owned(),
+            forward: forward.to_vec(),
+            view: self.view.name().to_owned(),
+            zoom: self.zoom(),
+            sort_key: sort_key_name(self.sort.key).to_owned(),
+            sort_descending: self.sort.descending,
+            hidden_files: self.show_hidden,
+            hidden_columns: self
+                .hidden_columns()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            selected,
+            scroll,
+        }
+    }
+
+    /// What the user does with the list, boiled down: how many are selected, which one has the
+    /// keyboard, how far the list is scrolled (in steps of 8 points). A change means the saved
+    /// state is out of date.
+    pub fn marks(&self) -> (usize, Option<kit_fs::EntryId>, i32) {
+        let selection = self.selection();
+        let scroll = match self.view {
+            ViewMode::Details => self.table.scroll(),
+            _ => self.grid.scroll(),
+        };
+        (
+            selection.len(),
+            selection.focus(),
+            (scroll / 8.0).round() as i32,
+        )
+    }
+
+    /// What happened outside of drawing (commands), for the application to take.
+    pub fn take_events(&mut self) -> Vec<PaneEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    #[cfg(test)]
     pub fn folder(&self) -> &Path {
         self.history.current()
     }
 
-    pub fn show_hidden(&self) -> bool {
-        self.show_hidden
+    /// Gives the list the keyboard.
+    pub fn focus(&mut self) {
+        self.table.focus();
+        self.grid.focus();
     }
 
     pub fn can_back(&self) -> bool {
-        self.history.can_back()
+        !self.pinned && self.history.can_back()
     }
 
     pub fn can_forward(&self) -> bool {
-        self.history.can_forward()
+        !self.pinned && self.history.can_forward()
     }
 
     pub fn can_up(&self) -> bool {
@@ -140,12 +238,19 @@ impl Pane {
     }
 
     pub fn go(&mut self, to: PathBuf) {
+        if self.pinned {
+            self.events.push(PaneEvent::NewTab(to));
+            return;
+        }
         self.bar.refresh();
         self.history.go(to);
         self.show_folder(None);
     }
 
     pub fn back(&mut self) {
+        if self.pinned {
+            return;
+        }
         let left = self.history.back().map(Path::to_owned);
         if left.is_some() {
             self.show_folder(left);
@@ -153,6 +258,9 @@ impl Pane {
     }
 
     pub fn forward(&mut self) {
+        if self.pinned {
+            return;
+        }
         let left = self.history.forward().map(Path::to_owned);
         if left.is_some() {
             self.show_folder(left);
@@ -160,6 +268,12 @@ impl Pane {
     }
 
     pub fn up(&mut self) {
+        if self.pinned {
+            if let Some(parent) = self.history.parent() {
+                self.events.push(PaneEvent::NewTab(parent));
+            }
+            return;
+        }
         let left = self.history.up();
         if left.is_some() {
             self.show_folder(left);
@@ -178,6 +292,7 @@ impl Pane {
         self.bar.start_editing(&folder);
     }
 
+    #[cfg(test)]
     pub fn view(&self) -> ViewMode {
         self.view
     }
@@ -264,10 +379,6 @@ impl Pane {
             state: self.tree.status(self.tree.root()),
             zoom: self.zoom(),
         }
-    }
-
-    pub fn sort(&self) -> Sort {
-        self.sort
     }
 
     pub fn set_sort(&mut self, sort: Sort) {
@@ -545,7 +656,9 @@ impl Pane {
     pub fn show(&mut self, ui: &mut Ui) -> Vec<PaneEvent> {
         let mut out = Vec::new();
         let folder = self.history.current().to_owned();
-        let bar = egui::Panel::top("toolbar")
+        // The identity of the panel comes from the pane's own area, so that panes side by side
+        // do not share it.
+        let bar = egui::Panel::top(ui.id().with("toolbar"))
             .show(ui, |ui| self.toolbar(ui, &folder, &mut out))
             .inner;
         if let Some(PathBarEvent::Go(path)) = bar {
@@ -575,7 +688,28 @@ impl Pane {
                 TableEvent::Selected => {}
             }
         }
+        out.append(&mut self.events);
         out
+    }
+}
+
+/// The name of a sort key as kept in the saved state.
+pub fn sort_key_name(key: SortKey) -> &'static str {
+    match key {
+        SortKey::Name => "name",
+        SortKey::Size => "size",
+        SortKey::Kind => "kind",
+        SortKey::Modified => "modified",
+    }
+}
+
+/// The sort key of a saved name; an unknown name means the name.
+pub fn sort_key_from_name(name: &str) -> SortKey {
+    match name {
+        "size" => SortKey::Size,
+        "kind" => SortKey::Kind,
+        "modified" => SortKey::Modified,
+        _ => SortKey::Name,
     }
 }
 

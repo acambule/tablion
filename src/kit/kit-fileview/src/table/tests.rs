@@ -437,6 +437,18 @@ fn a_new_folder_starts_at_the_top_and_can_select_where_one_came_from() {
 }
 
 #[test]
+fn a_restored_selection_comes_back_once_the_folder_is_read() {
+    let mut h = Harness::new(&["a", "b", "c"], &[]);
+    let root = h.tree.root().to_owned();
+    h.table.reset(None);
+    h.table
+        .restore(vec![root.join("a"), root.join("c"), root.join("gone")], 0.0);
+    h.frame(Vec::new(), Modifiers::NONE);
+    assert_eq!(h.selected(), ["a", "c"]);
+    assert!(h.table.pending_restore.is_none());
+}
+
+#[test]
 fn the_zoom_stays_between_half_and_three_times_and_scales_the_rows() {
     let mut state = TableState::default();
     assert_eq!(state.zoom(), 1.0);

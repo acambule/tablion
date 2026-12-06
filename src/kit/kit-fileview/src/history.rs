@@ -25,6 +25,25 @@ impl History {
         &self.current
     }
 
+    /// The places behind (oldest first), the current place and the places ahead (the next one
+    /// last), for saving the history.
+    pub fn parts(&self) -> (&[PathBuf], &Path, &[PathBuf]) {
+        (&self.back, &self.current, &self.forward)
+    }
+
+    /// A history from what [`History::parts`] gave. Too long lists are cut at the limit.
+    pub fn from_parts(mut back: Vec<PathBuf>, current: PathBuf, mut forward: Vec<PathBuf>) -> Self {
+        if back.len() > LIMIT {
+            back.drain(..back.len() - LIMIT);
+        }
+        forward.truncate(LIMIT);
+        Self {
+            current,
+            back,
+            forward,
+        }
+    }
+
     /// Goes to a place. What was forward is forgotten, as in a browser. The same place again
     /// changes nothing.
     pub fn go(&mut self, to: PathBuf) {
@@ -84,6 +103,21 @@ mod tests {
 
     fn p(s: &str) -> PathBuf {
         PathBuf::from(s)
+    }
+
+    #[test]
+    fn parts_bring_the_same_history_back() {
+        let mut h = History::new(p("/a"));
+        h.go(p("/a/b"));
+        h.go(p("/a/b/c"));
+        h.back();
+        let (back, current, forward) = h.parts();
+        let copy = History::from_parts(back.to_vec(), current.to_owned(), forward.to_vec());
+        assert_eq!(copy, h);
+        let long: Vec<PathBuf> = (0..LIMIT + 7).map(|i| p(&format!("/{i}"))).collect();
+        let cut = History::from_parts(long.clone(), p("/x"), Vec::new());
+        assert_eq!(cut.parts().0.len(), LIMIT);
+        assert_eq!(cut.parts().0.first(), long.get(7));
     }
 
     #[test]

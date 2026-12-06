@@ -215,9 +215,14 @@ dependencies = [
  "kit-fs",
  "kit-icons",
  "kit-pathbar",
+ "kit-settings",
  "kit-tasks",
  "kit-terminal-view",
+ "kit-workspaces",
+ "kit-workspaces-view",
  "serde_json",
+ "tablion-core",
+ "tablion-import",
  "tracing",
 ]
 
@@ -1704,7 +1709,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kit-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "eframe",
  "kit-commands",
@@ -1736,7 +1741,7 @@ version = "0.2.0"
 
 [[package]]
 name = "kit-fileview"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "kit-app",
  "kit-fileops",
@@ -1805,7 +1810,7 @@ dependencies = [
 
 [[package]]
 name = "kit-session"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kit-layout",
  "serde",
@@ -1822,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "kit-shell"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "kit-commands",
@@ -1867,6 +1872,22 @@ dependencies = [
  "egui",
  "kit-jsonc",
  "serde_json",
+]
+
+[[package]]
+name = "kit-workspaces"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kit-workspaces-view"
+version = "0.1.1"
+dependencies = [
+ "kit-app",
+ "kit-workspaces",
 ]
 
 [[package]]
@@ -3401,6 +3422,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tablion-core"
+version = "0.1.0"
+dependencies = [
+ "kit-session",
+ "kit-workspaces",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tablion-import"
+version = "0.1.0"
+dependencies = [
+ "kit-workspaces",
+ "serde_json",
+ "tablion-core",
 ]
 
 [[package]]

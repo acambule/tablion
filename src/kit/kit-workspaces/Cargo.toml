@@ -1,0 +1,11 @@
+[package]
+name = "kit-workspaces"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# The model of tab groups, panes and tabs, without any user interface. A tab carries a payload
+# `T` that the application defines.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

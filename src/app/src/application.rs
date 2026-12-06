@@ -2,22 +2,19 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kit_app::menu::{Menu, MenuItem};
 use kit_app::{
-    Application, Catalogs, CommandDef, Container, Context, PanelId, PanelKind, PanelSpec,
-    StatusItem, StatusItems, StatusSide, eframe, egui, t, tf,
+    Application, Catalogs, CommandDef, Context, StatusItem, StatusItems, StatusSide, eframe, egui,
+    t, tf,
 };
 use kit_fileops::FsError;
-use kit_fs::{Sort, SortKey, Status};
+use kit_fs::Status;
 use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
-use serde_json::{Value, json};
+use tablion_core::{Loaded, Store};
 
-use crate::pane::{Pane, PaneEvent, ViewMode};
-
-/// The one tab with files until groups and tabs exist (phase 3).
-const FILES: &str = "files";
+use crate::desk::{Desk, Effect};
 
 const COMMANDS: &[CommandDef] = &[
     CommandDef::new("nav.back", "view"),
@@ -41,6 +38,45 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("view.columnKind", "view").toggle(),
     CommandDef::new("view.columnModified", "view").toggle(),
     CommandDef::new("view.reset", "view"),
+    CommandDef::new("tab.new", "tabs"),
+    CommandDef::new("tab.reopen", "tabs"),
+    CommandDef::new("tab.pin", "tabs").toggle(),
+    CommandDef::new("group.group", "tabs"),
+    CommandDef::new("group.new", "tabs"),
+    CommandDef::new("group.copy", "tabs"),
+    CommandDef::new("group.rename", "tabs"),
+    CommandDef::new("group.close", "tabs"),
+    CommandDef::new("split.one", "tabs").toggle(),
+    CommandDef::new("split.two", "tabs").toggle(),
+    CommandDef::new("split.four", "tabs").toggle(),
+    CommandDef::new("split.toggle", "tabs"),
+    CommandDef::new("pane.next", "tabs"),
+    CommandDef::new("session.import", "tabs"),
+];
+
+/// The commands that the file list of the focused pane carries out.
+const PANE_COMMANDS: &[&str] = &[
+    "nav.back",
+    "nav.forward",
+    "nav.up",
+    "nav.location",
+    "view.refresh",
+    "view.hidden",
+    "view.details",
+    "view.icons",
+    "view.compact",
+    "view.zoomIn",
+    "view.zoomOut",
+    "view.zoomReset",
+    "view.sortName",
+    "view.sortSize",
+    "view.sortKind",
+    "view.sortModified",
+    "view.sortDescending",
+    "view.columnSize",
+    "view.columnKind",
+    "view.columnModified",
+    "view.reset",
 ];
 
 const KEYS: &str = r#"[
@@ -57,7 +93,15 @@ const KEYS: &str = r#"[
   { "key": "ctrl+plus", "command": "view.zoomIn" },
   { "key": "ctrl+=",    "command": "view.zoomIn" },
   { "key": "ctrl+minus","command": "view.zoomOut" },
-  { "key": "ctrl+0",    "command": "view.zoomReset" }
+  { "key": "ctrl+0",    "command": "view.zoomReset" },
+  { "key": "ctrl+t",    "command": "tab.new" },
+  { "key": "ctrl+shift+t", "command": "tab.reopen" },
+  { "key": "ctrl+g",    "command": "group.group" },
+  { "key": "ctrl+alt+1", "command": "split.one" },
+  { "key": "ctrl+alt+2", "command": "split.two" },
+  { "key": "ctrl+alt+4", "command": "split.four" },
+  { "key": "f8",        "command": "split.toggle" },
+  { "key": "f6",        "command": "pane.next" }
 ]"#;
 
 /// Events handled per frame at most, so that a flood of reports cannot stall the window.
@@ -68,23 +112,27 @@ const SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
 
 /// What background tasks of Tablion report.
 #[derive(Debug)]
-pub enum Report {}
+pub enum Report {
+    /// The session of the old version was read (or could not be).
+    Legacy {
+        path: PathBuf,
+        result: Result<tablion_import::Imported, String>,
+    },
+}
 
 pub struct Tablion {
     pub tasks: Tasks<Report>,
     /// The egui context, known once the window exists; background threads wake the window by it.
     window: Arc<OnceLock<egui::Context>>,
-    /// The file pane, made with the first frame.
-    pane: Option<Pane>,
+    /// The groups, panes and tabs, made with the first frame.
+    desk: Option<Desk>,
     /// The folder the command line names.
     argument: Option<PathBuf>,
-    /// A folder from the last session, used when the command line names none.
-    restored: Option<PathBuf>,
-    restored_hidden: bool,
-    restored_zoom: Option<f32>,
-    restored_view: Option<ViewMode>,
-    restored_sort: Option<Sort>,
-    restored_columns: Vec<String>,
+    /// What was read of the saved state, until the desk takes it.
+    loaded: Option<Loaded>,
+    store: Option<Store>,
+    /// The folder to start in when there is nothing else.
+    home: PathBuf,
 }
 
 impl Default for Tablion {
@@ -92,23 +140,26 @@ impl Default for Tablion {
         // The texts of the file table; the application brings no module that would.
         kit_fileview::register_catalogs();
         kit_pathbar::register_catalogs();
+        kit_workspaces_view::register_catalogs();
         let window: Arc<OnceLock<egui::Context>> = Arc::default();
         let wake = window.clone();
+        let tasks = Tasks::new(Arc::new(move || {
+            if let Some(ctx) = wake.get() {
+                ctx.request_repaint();
+            }
+        }));
+        // One writer: two saves in a row must not overtake each other.
+        tasks.lane("save", 1);
         Self {
-            tasks: Tasks::new(Arc::new(move || {
-                if let Some(ctx) = wake.get() {
-                    ctx.request_repaint();
-                }
-            })),
+            tasks,
             window,
-            pane: None,
+            desk: None,
             argument: None,
-            restored: None,
-            restored_hidden: false,
-            restored_zoom: None,
-            restored_view: None,
-            restored_sort: None,
-            restored_columns: Vec::new(),
+            loaded: None,
+            store: None,
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/")),
         }
     }
 }
@@ -128,64 +179,53 @@ impl Tablion {
     }
 }
 
-/// The folder to begin with: the one the command line names, the one of the last session, the
-/// home folder.
-fn start_folder(argument: Option<&PathBuf>, restored: Option<&PathBuf>) -> PathBuf {
-    argument
-        .cloned()
-        .or_else(|| restored.cloned())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
-
 impl Tablion {
-    /// The application with the folder the command line names, if it names one.
-    pub fn new(argument: Option<PathBuf>) -> Self {
+    /// The application with the folder the command line names, if it names one, and the groups
+    /// that were saved, if there are any.
+    pub fn new(argument: Option<PathBuf>, loaded: Option<Loaded>, store: Option<Store>) -> Self {
         Self {
             argument,
+            loaded,
+            store,
             ..Self::default()
         }
     }
 
-    /// The pane, made when the window is known.
-    fn pane(&mut self, ctx: &egui::Context) -> &mut Pane {
-        self.pane.get_or_insert_with(|| {
+    /// The desk, made when the window is known.
+    fn desk(&mut self, ctx: &egui::Context) -> &mut Desk {
+        self.desk.get_or_insert_with(|| {
             let ctx = ctx.clone();
-            let mut pane = Pane::new(
-                start_folder(self.argument.as_ref(), self.restored.as_ref()),
+            let mut desk = Desk::new(
+                self.loaded.take(),
+                self.store.clone(),
+                self.home.clone(),
                 Arc::new(move || ctx.request_repaint()),
             );
-            if self.restored_hidden {
-                pane.toggle_hidden();
+            if let Some(folder) = self.argument.take() {
+                desk.open_folder(folder);
             }
-            if let Some(view) = self.restored_view {
-                pane.set_view(view);
-            }
-            if let Some(sort) = self.restored_sort {
-                pane.set_sort(sort);
-            }
-            pane.hide_columns(
-                &self
-                    .restored_columns
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>(),
-            );
-            if let Some(zoom) = self.restored_zoom {
-                pane.set_zoom(zoom);
-            }
-            pane
+            desk
         })
     }
 
     #[cfg(test)]
     pub fn pane_rows(&self) -> &[kit_fs::Row] {
-        self.pane.as_ref().map_or(&[], Pane::rows)
+        self.desk.as_ref().map_or(&[], Desk::rows)
     }
 
     #[cfg(test)]
     pub fn pane_folder(&self) -> Option<&std::path::Path> {
-        self.pane.as_ref().map(Pane::folder)
+        self.desk.as_ref().and_then(Desk::folder)
+    }
+
+    #[cfg(test)]
+    pub fn enabled_for_test(&self, command: &str) -> bool {
+        Application::enabled(self, command).unwrap_or(true)
+    }
+
+    #[cfg(test)]
+    pub fn desk_mut(&mut self) -> Option<&mut Desk> {
+        self.desk.as_mut()
     }
 
     /// Opens a file with the program of the system. It waits for that program to take it, so it
@@ -197,6 +237,37 @@ impl Tablion {
                 other => Stop::failed(format!("{other:?}")),
             })
         });
+    }
+
+    /// Reads the session of the old version on a task and reports what it holds.
+    fn read_legacy(&self, path: PathBuf) {
+        self.tasks.spawn(Spec::lane("import"), move |job| {
+            let result = tablion_import::read_file(&path);
+            job.send(Report::Legacy { path, result });
+            Ok(())
+        });
+    }
+
+    /// Writes the saved state on a task of its own.
+    fn write(&self, store: Store, json: String) {
+        self.tasks.spawn(Spec::lane("save"), move |_| {
+            store
+                .write(&json)
+                .map_err(|e| Stop::failed(format!("{}: {e}", store.path().display())))
+        });
+    }
+
+    /// Carries out what the desk asked for.
+    fn handle(&self, effects: Vec<Effect>, cx: &mut Context<'_>) {
+        for effect in effects {
+            match effect {
+                Effect::Open(path) => self.open(path),
+                Effect::Command(command) => cx.command(command),
+                Effect::Write { store, json } => self.write(store, json),
+                Effect::Message(text) => cx.message(text),
+                Effect::ReadLegacy(path) => self.read_legacy(path),
+            }
+        }
     }
 }
 
@@ -248,40 +319,50 @@ impl Application for Tablion {
                 MenuItem::Command("view.reset"),
             ]);
         }
+        let tabs = Menu {
+            id: "tabs",
+            items: vec![
+                MenuItem::Command("tab.new"),
+                MenuItem::Command("tab.reopen"),
+                MenuItem::Command("tab.pin"),
+                MenuItem::Command("app.closeTab"),
+                MenuItem::Separator,
+                MenuItem::Command("app.nextTab"),
+                MenuItem::Command("app.previousTab"),
+                MenuItem::Separator,
+                MenuItem::Command("split.one"),
+                MenuItem::Command("split.two"),
+                MenuItem::Command("split.four"),
+                MenuItem::Command("split.toggle"),
+                MenuItem::Command("pane.next"),
+                MenuItem::Separator,
+                MenuItem::Command("group.group"),
+                MenuItem::Command("group.new"),
+                MenuItem::Command("group.copy"),
+                MenuItem::Command("group.rename"),
+                MenuItem::Command("group.close"),
+                MenuItem::Separator,
+                MenuItem::Command("session.import"),
+            ],
+        };
+        let at = menus
+            .iter()
+            .position(|m| m.id == "help")
+            .unwrap_or(menus.len());
+        menus.insert(at, tabs);
     }
 
-    fn panels(&self) -> &'static [PanelSpec] {
-        &[PanelSpec {
-            id: FILES,
-            kind: PanelKind::Document,
-            container: Container::Center,
-        }]
+    fn owns_center(&self) -> bool {
+        true
     }
 
-    fn panel_ui(&mut self, panel: &PanelId, ui: &mut egui::Ui, cx: &mut Context<'_>) {
-        if panel.0 != FILES {
-            return;
-        }
-        let events = self.pane(&ui.ctx().clone()).show(ui);
-        for event in events {
-            match event {
-                PaneEvent::Open(path) => self.open(path),
-                PaneEvent::Command(command) => cx.command(command),
-            }
-        }
-    }
-
-    fn panel_title(&self, panel: &PanelId) -> Option<String> {
-        if panel.0 != FILES {
-            return None;
-        }
-        let folder = self.pane.as_ref()?.folder();
-        let name = folder.file_name().unwrap_or(folder.as_os_str());
-        Some(name.to_string_lossy().into_owned())
+    fn center_ui(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
+        let effects = self.desk(&ui.ctx().clone()).show(ui);
+        self.handle(effects, cx);
     }
 
     fn key_context(&self) -> &'static [&'static str] {
-        if self.pane.as_ref().is_some_and(|p| p.focused()) {
+        if self.desk.as_ref().is_some_and(Desk::files_focus) {
             &["filesFocus"]
         } else {
             &[]
@@ -289,33 +370,31 @@ impl Application for Tablion {
     }
 
     fn enabled(&self, command: &str) -> Option<bool> {
-        if !COMMANDS.iter().any(|c| c.id == command) {
-            return None;
+        let desk = self.desk.as_ref()?;
+        if PANE_COMMANDS.contains(&command) {
+            return Some(desk.pane_enabled(command).unwrap_or(true));
         }
-        let pane = self.pane.as_ref();
-        Some(pane.is_some_and(|p| p.enabled(command).unwrap_or(true)))
+        desk.enabled(command)
     }
 
     fn checked(&self, command: &str) -> Option<bool> {
-        self.pane.as_ref()?.checked(command)
+        self.desk.as_ref()?.checked(command)
     }
 
     fn run(&mut self, command: &str, cx: &mut Context<'_>) -> bool {
-        let Some(pane) = self.pane.as_mut() else {
+        let Some(desk) = self.desk.as_mut() else {
             return false;
         };
-        if !pane.run(command) {
-            return false;
-        }
-        cx.show_panel(FILES);
-        true
+        let mut effects = Vec::new();
+        let done = desk.run(command, &mut effects);
+        self.handle(effects, cx);
+        done
     }
 
     fn status_items(&self, items: &mut StatusItems) {
-        let Some(pane) = self.pane.as_ref() else {
+        let Some(s) = self.desk.as_ref().and_then(Desk::summary) else {
             return;
         };
-        let s = pane.summary();
         let count = s.entries.to_string();
         let text = if s.selected == 0 {
             let key = if s.entries == 1 {
@@ -395,46 +474,37 @@ impl Application for Tablion {
     }
 
     fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
-        self.pane(ctx).tick();
+        let now = Instant::now();
+        let desk = self.desk(ctx);
+        let notice = desk.take_notice();
+        let effects = desk.tick(ctx, now);
+        if let Some(text) = notice {
+            cx.message(text);
+        }
+        self.handle(effects, cx);
         for event in self.tasks.poll(EVENTS_PER_FRAME) {
-            if let Event::Finished { outcome, .. } = &event {
-                Self::report_outcome(outcome, cx);
+            match event {
+                Event::Finished { outcome, .. } => Self::report_outcome(&outcome, cx),
+                Event::Message {
+                    message: Report::Legacy { path, result },
+                    ..
+                } => {
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.legacy_loaded(&path, result);
+                    }
+                }
+                Event::Progress { .. } => {}
             }
         }
     }
 
-    fn save_state(&self) -> Option<Value> {
-        let pane = self.pane.as_ref()?;
-        Some(
-            json!({ "folder": pane.folder(), "hidden": pane.show_hidden(), "zoom": pane.zoom(), "view": pane.view().name(), "columns": pane.hidden_columns(), "sort": sort_state(pane.sort()) }),
-        )
-    }
-
-    fn restore_state(&mut self, state: &Value) {
-        self.restored = state
-            .get("folder")
-            .and_then(Value::as_str)
-            .map(PathBuf::from);
-        self.restored_zoom = state.get("zoom").and_then(Value::as_f64).map(|z| z as f32);
-        self.restored_sort = state.get("sort").and_then(read_sort);
-        self.restored_columns = state
-            .get("columns")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
+    fn overlay(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
+        let effects = self
+            .desk
+            .as_mut()
+            .map(|d| d.overlay(ctx))
             .unwrap_or_default();
-        self.restored_view = state
-            .get("view")
-            .and_then(Value::as_str)
-            .and_then(ViewMode::from_name);
-        self.restored_hidden = state
-            .get("hidden")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        self.handle(effects, cx);
     }
 
     fn exit(&mut self) {
@@ -442,28 +512,12 @@ impl Application for Tablion {
         if alive > 0 {
             tracing::warn!("{alive} background threads did not stop and are left behind");
         }
+        // The window is closed and no frame waits for this: the last state is written here, so
+        // that it is complete.
+        if let Some(Effect::Write { store, json }) = self.desk.as_mut().and_then(Desk::final_write)
+            && let Err(e) = store.write(&json)
+        {
+            tracing::error!("the groups could not be saved: {e}");
+        }
     }
-}
-
-/// A sort order as kept in the session.
-fn sort_state(sort: Sort) -> Value {
-    let key = match sort.key {
-        SortKey::Name => "name",
-        SortKey::Size => "size",
-        SortKey::Kind => "kind",
-        SortKey::Modified => "modified",
-    };
-    json!({ "key": key, "descending": sort.descending })
-}
-
-fn read_sort(value: &Value) -> Option<Sort> {
-    let key = match value.get("key")?.as_str()? {
-        "name" => SortKey::Name,
-        "size" => SortKey::Size,
-        "kind" => SortKey::Kind,
-        "modified" => SortKey::Modified,
-        _ => return None,
-    };
-    let descending = value.get("descending")?.as_bool()?;
-    Some(Sort { key, descending })
 }

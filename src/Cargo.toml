@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["kit/*", "app", "xtask"]
+members = ["kit/*", "crates/*", "app", "xtask"]
 # Everyday `cargo build` / `cargo run` only builds what the application needs.
 default-members = ["app"]
 

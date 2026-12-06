@@ -17,7 +17,7 @@ pub use model::{
     BottomSession, GlobalSession, OpenItem, UiSession, VERSION, WindowGeometry, WorkspaceSession,
     remember_recent,
 };
-pub use store::{Loaded, SessionStore, workspace_key};
+pub use store::{Loaded, SessionStore, keep_unusable, workspace_key, write_text};
 
 #[cfg(test)]
 mod tests;

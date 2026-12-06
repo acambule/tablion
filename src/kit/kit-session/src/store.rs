@@ -188,15 +188,28 @@ fn keep_copy(path: &Path) -> std::io::Result<PathBuf> {
 
 /// Writes atomically: into a temporary file next to the target, then renames it.
 fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
+    write_text(path, &json, 0)
+}
+
+/// Writes a text file so that a crash or a power failure leaves either the old or the new file,
+/// never a half: a temporary file next to the target is written and synced, then renamed over
+/// the target, then the folder is synced.
+///
+/// `generations` older versions stay as `<name>.bak1` (the previous one), `<name>.bak2`, and so
+/// on, so that a bad write that is a valid file all the same can still be undone by hand.
+pub fn write_text(path: &Path, text: &str, generations: usize) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let json = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
     {
         let mut file = fs::File::create(&tmp)?;
-        file.write_all(json.as_bytes())?;
+        file.write_all(text.as_bytes())?;
         file.sync_all()?;
+    }
+    if generations > 0 && path.exists() {
+        rotate(path, generations)?;
     }
     fs::rename(&tmp, path)?;
     // The rename is only certain to survive a power failure once the folder is written too.
@@ -204,4 +217,28 @@ fn save<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
         fs::File::open(dir)?.sync_all()?;
     }
     Ok(())
+}
+
+fn backup_path(path: &Path, n: usize) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".bak{n}"));
+    PathBuf::from(name)
+}
+
+/// Shifts `.bak1` to `.bak2` and so on, drops the oldest, and copies the current file to `.bak1`.
+fn rotate(path: &Path, generations: usize) -> std::io::Result<()> {
+    for n in (1..generations).rev() {
+        let from = backup_path(path, n);
+        if from.exists() {
+            fs::rename(from, backup_path(path, n + 1))?;
+        }
+    }
+    fs::copy(path, backup_path(path, 1))?;
+    Ok(())
+}
+
+/// Copies a file that cannot be used, because the next save would overwrite it, and returns a
+/// text that says where the copy is (for a warning). Only the newest few copies stay.
+pub fn keep_unusable(path: &Path) -> String {
+    kept_as(path)
 }

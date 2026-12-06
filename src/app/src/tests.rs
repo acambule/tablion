@@ -112,7 +112,7 @@ fn the_folder_of_the_command_line_is_shown_and_navigation_works() {
     let dir = Temp::new("nav");
     let mut app = KitApp::new(
         IDENTITY,
-        Tablion::new(Some(dir.0.clone())),
+        Tablion::new(Some(dir.0.clone()), None, None),
         Paths::default(),
     );
     let ctx = egui::Context::default();
@@ -146,7 +146,7 @@ fn a_file_that_appears_or_goes_in_the_shown_folder_is_seen_without_a_refresh() {
     let dir = Temp::new("watch");
     let mut app = KitApp::new(
         IDENTITY,
-        Tablion::new(Some(dir.0.clone())),
+        Tablion::new(Some(dir.0.clone()), None, None),
         Paths::default(),
     );
     let ctx = egui::Context::default();
@@ -159,4 +159,267 @@ fn a_file_that_appears_or_goes_in_the_shown_folder_is_seen_without_a_refresh() {
     wait_for_rows(&mut app, &ctx, &["sub", "a.txt", "new.txt"]);
     std::fs::remove_file(dir.0.join("a.txt")).expect("remove");
     wait_for_rows(&mut app, &ctx, &["sub", "new.txt"]);
+}
+
+// ---- groups, tabs and split ----
+
+use std::path::Path;
+
+use tablion_core::Store;
+
+fn desk(app: &mut KitApp<Tablion>) -> &mut crate::desk::Desk {
+    app.application_mut()
+        .desk_mut()
+        .expect("the desk exists after a frame")
+}
+
+fn counts(app: &mut KitApp<Tablion>) -> (usize, usize) {
+    let d = desk(app);
+    (d.groups().groups().len(), d.groups().tab_count())
+}
+
+fn settle(app: &mut KitApp<Tablion>, ctx: &egui::Context) {
+    for _ in 0..4 {
+        testing::frame(app, ctx);
+    }
+}
+
+fn started(dir: &Temp) -> (KitApp<Tablion>, egui::Context) {
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    (app, ctx)
+}
+
+#[test]
+fn tabs_open_close_come_back_and_only_the_shown_one_is_live() {
+    let dir = Temp::new("tabs");
+    let (mut app, ctx) = started(&dir);
+    // The first tab of a start, and the one of the command line, which is shown.
+    assert_eq!(counts(&mut app), (1, 2));
+    assert_eq!(desk(&mut app).live_count(), 1);
+    app.execute("tab.new", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), (1, 3));
+    assert_eq!(
+        desk(&mut app).live_count(),
+        1,
+        "hidden tabs hold no readers"
+    );
+    assert_eq!(app.application().pane_folder(), Some(dir.0.as_path()));
+
+    app.execute("app.closeTab", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), (1, 2));
+    app.execute("tab.reopen", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), (1, 3));
+    assert!(!app.application_mut().enabled_for_test("tab.reopen"));
+}
+
+#[test]
+fn a_pinned_tab_stays_and_navigation_opens_a_new_tab() {
+    let dir = Temp::new("pin");
+    let (mut app, ctx) = started(&dir);
+    app.execute("tab.pin", &ctx);
+    settle(&mut app, &ctx);
+    let pinned_folder = dir.0.clone();
+    app.execute("nav.up", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), (1, 3));
+    // The new tab shows the parent; the pinned one is where it was and is first.
+    assert_eq!(app.application().pane_folder(), dir.0.parent());
+    let d = desk(&mut app);
+    let first = d
+        .groups()
+        .active()
+        .and_then(|g| g.pane(kit_workspaces::Slot(0)))
+        .map(|p| &p.tabs[0]);
+    let first = first.expect("a tab");
+    assert!(first.pinned);
+    assert_eq!(first.data.folder, pinned_folder);
+}
+
+#[test]
+fn a_split_makes_a_live_pane_for_each_shown_pane_and_gives_them_up_again() {
+    let dir = Temp::new("split");
+    let (mut app, ctx) = started(&dir);
+    app.execute("split.four", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(desk(&mut app).live_count(), 4);
+    assert_eq!(counts(&mut app).1, 5, "empty panes got a tab each");
+    app.execute("split.two", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(desk(&mut app).live_count(), 2);
+    app.execute("split.toggle", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(desk(&mut app).live_count(), 1);
+    app.execute("split.toggle", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(desk(&mut app).live_count(), 2, "back to the last split");
+}
+
+#[test]
+fn grouping_moves_the_tabs_to_a_new_group_and_starts_the_first_over() {
+    let dir = Temp::new("group");
+    let (mut app, ctx) = started(&dir);
+    app.execute("group.group", &ctx);
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), (2, 3));
+    let d = desk(&mut app);
+    let groups = d.groups().groups();
+    assert_eq!(
+        groups[1].panes[0].tabs.len(),
+        2,
+        "the tabs are in the new group"
+    );
+    assert_eq!(
+        groups[0].panes[0].tabs.len(),
+        1,
+        "the first group has one tab again"
+    );
+    assert_eq!(d.groups().active_id(), groups[1].id);
+    // The bar of groups is there now.
+    assert!(d.view().geometry.group_bar.is_some());
+    // And the first group cannot be grouped again while another is the shown one.
+    assert_eq!(d.enabled("group.group"), Some(false));
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it removes only a folder of its own in the temp folder"
+)]
+fn clean(path: &Path) {
+    let _ = std::fs::remove_dir_all(path);
+}
+
+fn launch(data: &Path, argument: Option<std::path::PathBuf>) -> (KitApp<Tablion>, egui::Context) {
+    let store = Store::new(data);
+    let loaded = store.load(|| tablion_core::fresh("", std::path::PathBuf::from("/")));
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(argument, Some(loaded), Some(store)),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    (app, ctx)
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it reads only the file of its own in the temp folder"
+)]
+fn a_session_comes_back_after_the_program_was_killed() {
+    let dir = Temp::new("session");
+    let data = std::env::temp_dir().join(format!("tablion-{}-data", std::process::id()));
+    clean(&data);
+    let (mut app, ctx) = launch(&data, Some(dir.0.clone()));
+    app.execute("tab.new", &ctx);
+    app.execute("tab.pin", &ctx);
+    app.execute("split.two", &ctx);
+    app.execute("group.new", &ctx);
+    app.execute("split.four", &ctx);
+    settle(&mut app, &ctx);
+    let before = desk(&mut app).groups().clone();
+
+    // Wait for the state to be written: soon after the changes stop.
+    let file = Store::new(&data).path().to_owned();
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut last = String::new();
+    while Instant::now() < end {
+        testing::frame(&mut app, &ctx);
+        if let Ok(text) = std::fs::read_to_string(&file)
+            && text == before.to_json()
+        {
+            last = text;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!last.is_empty(), "the state was not written in time");
+    // No exit(), no on_exit(): like kill -9.
+    drop(app);
+
+    let (mut again, _ctx) = launch(&data, None);
+    let after = desk(&mut again).groups().clone();
+    assert_eq!(after.groups().len(), before.groups().len());
+    assert_eq!(after.tab_count(), before.tab_count());
+    for (a, b) in after.groups().iter().zip(before.groups()) {
+        assert_eq!((&a.name, a.split, a.active), (&b.name, b.split, b.active));
+        for (pa, pb) in a.panes.iter().zip(&b.panes) {
+            let folders = |p: &kit_workspaces::Pane<tablion_core::TabState>| {
+                p.tabs
+                    .iter()
+                    .map(|t| (t.data.folder.clone(), t.pinned))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(folders(pa), folders(pb));
+        }
+    }
+    clean(&data);
+}
+
+#[test]
+fn the_old_session_is_imported_behind_or_instead_of_the_groups() {
+    let dir = Temp::new("import");
+    let file = dir.0.join("session.json");
+    let text = serde_json::json!({
+        "version": 1, "active_group_index": 1,
+        "group0": { "pane": { "tabs": [{ "path": "/", "location": { "kind": "local" } }] }, "split_mode": "single" },
+        "groups": [{ "title": "OLD", "split_mode": "2-split",
+            "pane": { "tabs": [{ "path": dir.0.to_str().unwrap(), "pinned": true }] },
+            "secondary_pane": { "tabs": [{ "path": "/tmp" }] } }]
+    })
+    .to_string();
+    let imported = tablion_import::read(&text).unwrap();
+
+    let (mut app, ctx) = started(&dir);
+    let before = counts(&mut app);
+    desk(&mut app).import_for_test(&file, Ok(imported.clone()));
+    // The dialog is drawn with the groups in it.
+    settle(&mut app, &ctx);
+    // The placeholder group is not chosen by default; the one with tabs is.
+    let message =
+        desk(&mut app).import_chosen_for_test(tablion_import::Mode::Append, vec![false, true]);
+    assert!(message.is_some());
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), (before.0 + 1, before.1 + 2));
+    let d = desk(&mut app);
+    let old = d.groups().groups().last().unwrap();
+    assert_eq!(
+        (old.name.as_str(), old.split),
+        ("OLD", kit_workspaces::Split::Two)
+    );
+    assert!(old.panes[0].tabs[0].pinned);
+    assert_eq!(d.groups().active_id(), old.id);
+
+    desk(&mut app).import_for_test(&file, Ok(imported));
+    desk(&mut app).import_chosen_for_test(tablion_import::Mode::Replace, vec![false, true]);
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), (1, 2));
+    assert_eq!(app.application().pane_folder(), Some(dir.0.as_path()));
+    assert_eq!(app.message(), None);
+}
+
+#[test]
+fn a_file_that_is_not_a_session_is_reported_in_the_dialog_not_imported() {
+    let dir = Temp::new("import-bad");
+    let (mut app, ctx) = started(&dir);
+    let before = counts(&mut app);
+    desk(&mut app).import_for_test(
+        &dir.0.join("a.txt"),
+        tablion_import::read_file(&dir.0.join("a.txt")),
+    );
+    assert_eq!(
+        desk(&mut app).import_chosen_for_test(tablion_import::Mode::Append, vec![]),
+        None
+    );
+    settle(&mut app, &ctx);
+    assert_eq!(counts(&mut app), before);
 }

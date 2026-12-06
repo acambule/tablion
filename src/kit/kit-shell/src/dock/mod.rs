@@ -54,6 +54,15 @@ pub trait PanelHost {
     /// Draws the center while it has no panel (a welcome page, a hint).
     fn empty_ui(&mut self, _ui: &mut Ui) {}
 
+    /// Whether the host draws the whole center area itself ([`PanelHost::center_ui`]) instead of
+    /// the dock. The panels in the center stay in the layout but are not shown.
+    fn owns_center(&self) -> bool {
+        false
+    }
+
+    /// Draws the center area when [`PanelHost::owns_center`] is true.
+    fn center_ui(&mut self, _ui: &mut Ui) {}
+
     /// Does the tab have a close button?
     fn closable(&self, _id: &PanelId) -> bool {
         true
@@ -203,6 +212,10 @@ impl DockUi {
 
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             let rect = ui.available_rect_before_wrap();
+            if cx.host.owns_center() {
+                cx.host.center_ui(ui);
+                return;
+            }
             match layout.root(Container::Center).cloned() {
                 Some(root) => node(ui, &mut cx, Container::Center, &root, rect, &mut Vec::new()),
                 None => {

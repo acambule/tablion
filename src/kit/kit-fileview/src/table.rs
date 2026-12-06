@@ -99,6 +99,8 @@ pub struct TableState {
     pending_select: Option<PathBuf>,
     /// The next frame starts at the top.
     scroll_top: bool,
+    /// A selection and a scroll position to bring back once the folder is read.
+    pending_restore: Option<(Vec<PathBuf>, f32)>,
     /// What the last frame showed, for scrolling to the focus.
     last_offset: f32,
     last_height: f32,
@@ -130,6 +132,7 @@ impl Default for TableState {
             scroll_to: None,
             pending_select: None,
             scroll_top: false,
+            pending_restore: None,
             last_offset: 0.0,
             last_height: 0.0,
             band: None,
@@ -213,6 +216,18 @@ impl TableState {
         self.pending_select = select;
     }
 
+    /// Brings back what was selected and how far the list was scrolled (see [`TableState::scroll`]),
+    /// as soon as the folder is read. What is no longer there is left out. Call it after
+    /// [`TableState::reset`].
+    pub fn restore(&mut self, selected: Vec<PathBuf>, scroll: f32) {
+        self.pending_restore = Some((selected, scroll));
+    }
+
+    /// How far the list is scrolled, in points; for [`TableState::restore`].
+    pub fn scroll(&self) -> f32 {
+        self.last_offset
+    }
+
     /// Selects the entry with this path (and scrolls to it), if it is shown.
     pub fn select_path(&mut self, tree: &FolderTree, path: &std::path::Path) {
         if let Some(row) = tree.rows_cached().iter().find(|r| r.path == path) {
@@ -252,7 +267,7 @@ impl TableState {
         let row_height = header_height * self.zoom;
 
         let body = ui.available_rect_before_wrap();
-        let id = egui::Id::new(TABLE_ID);
+        let id = ui.id().with(TABLE_ID);
         // Underneath the scroll area: its bars stay on top and keep working.
         let response = ui.interact(body, id, Sense::click_and_drag());
         ui.memory_mut(|m| {
@@ -290,6 +305,24 @@ impl TableState {
         }
         if std::mem::take(&mut self.scroll_top) {
             scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        if let Some((paths, offset)) = self.pending_restore.take() {
+            if tree.busy() {
+                self.pending_restore = Some((paths, offset));
+            } else {
+                let mut first = true;
+                for path in &paths {
+                    if let Some(row) = tree.rows_cached().iter().find(|r| &r.path == path) {
+                        let mods = Mods {
+                            ctrl: !first,
+                            shift: false,
+                        };
+                        self.selection.click(&[row.id], row.id, mods);
+                        first = false;
+                    }
+                }
+                scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+            }
         }
         if let Some(target) = self.scroll_to.take()
             && let Some(i) = tree.rows_cached().iter().position(|r| r.id == target)
@@ -397,7 +430,7 @@ impl TableState {
             let cell = Rect::from_min_size(pos2(x, rect.min.y), vec2(*width, height));
             let response = ui.interact(
                 cell,
-                egui::Id::new(("kit_fileview_header", *column as u8)),
+                ui.id().with(("kit_fileview_header", *column as u8)),
                 Sense::click(),
             );
             if response.hovered() {
@@ -468,7 +501,7 @@ impl TableState {
                     Rect::from_min_size(pos2(cell.min.x - 3.0, cell.min.y), vec2(6.0, height));
                 let drag = ui.interact(
                     grip,
-                    egui::Id::new(("kit_fileview_grip", *column as u8)),
+                    ui.id().with(("kit_fileview_grip", *column as u8)),
                     Sense::drag(),
                 );
                 if drag.hovered() || drag.dragged() {

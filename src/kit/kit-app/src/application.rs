@@ -139,6 +139,15 @@ pub trait Application {
     /// kit has set title, size and place already.
     fn configure(&self, _options: &mut eframe::NativeOptions) {}
 
+    /// Whether the application draws the whole center area itself ([`Application::center_ui`]),
+    /// with its own tabs, instead of the dock. Sidebars and the bottom area stay as they are.
+    fn owns_center(&self) -> bool {
+        false
+    }
+
+    /// Draws the center area when [`Application::owns_center`] is true.
+    fn center_ui(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
+
     /// Called once a frame before the tabs are drawn, for work that does not belong to a tab:
     /// reading what background tasks report, for example.
     fn tick(&mut self, _ctx: &egui::Context, _cx: &mut Context<'_>) {}
