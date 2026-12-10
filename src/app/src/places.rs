@@ -1,0 +1,910 @@
+//! The sidebar: the places of the user, the favorites and the drives, drawn as one list. What
+//! the entries are and how they are saved is in `tablion-core`; this file draws them, takes the
+//! clicks and drags, and tells the application what to do (as [`SideEvent`]s).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use kit_app::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Ui, vec2};
+use kit_app::{t, tf};
+use kit_icons::{IconManager, icon_button, paint_icon};
+use tablion_core::{Entry, Group, Kind, Places, PlacesStore, Target, UserDirs, folder_title};
+
+/// How long a change waits for further changes before it is written.
+const SAVE_AFTER: Duration = Duration::from_millis(600);
+
+const ROW: f32 = 24.0;
+const ICON: f32 = 16.0;
+const INDENT: f32 = 14.0;
+
+/// The icons a user can choose for an entry.
+const CHOICES: &[&str] = &[
+    "tree.folder",
+    "place.star",
+    "place.home",
+    "place.desktop",
+    "place.documents",
+    "place.downloads",
+    "place.music",
+    "place.pictures",
+    "place.videos",
+    "place.drive",
+    "place.usb",
+    "place.cloud",
+    "place.code",
+    "trash",
+];
+
+/// What the sidebar asks of the application.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SideEvent {
+    /// Show this folder in the shown pane.
+    Go(PathBuf),
+    /// Show this folder in a new tab.
+    NewTab(PathBuf),
+    /// Write the sidebar in the background.
+    Write { store: PlacesStore, json: String },
+    /// Tell the user.
+    Message(String),
+}
+
+/// A change the user asked for while the list was drawn; made after it was drawn.
+enum Action {
+    Go(PathBuf),
+    NewTab(PathBuf),
+    Toggle(Kind),
+    Rename(u64, String),
+    BeginRename(u64),
+    Icon(u64, Option<&'static str>),
+    Hide(u64),
+    Show(u64),
+    HideGroup(Kind),
+    ShowAll,
+    Remove(u64),
+    AddFolder(PathBuf),
+    AddFolders(Vec<PathBuf>),
+    AddSeparator,
+    Move { id: u64, kind: Kind, index: usize },
+}
+
+struct Renaming {
+    id: u64,
+    text: String,
+    fresh: bool,
+}
+
+/// Where a dragged entry would land: the line to draw and the place in the model.
+struct Slot {
+    kind: Kind,
+    index: usize,
+    y: f32,
+    rect: Rect,
+}
+
+pub struct Sidebar {
+    places: Places,
+    dirs: UserDirs,
+    store: Option<PlacesStore>,
+    may_save: bool,
+    changed: Option<Instant>,
+    renaming: Option<Renaming>,
+    /// The entry that is dragged to another place in the list.
+    dragging: Option<u64>,
+    icons: IconManager,
+}
+
+impl Sidebar {
+    pub fn new(places: Places, dirs: UserDirs, store: Option<PlacesStore>, may_save: bool) -> Self {
+        Self {
+            places,
+            dirs,
+            store,
+            may_save,
+            changed: None,
+            renaming: None,
+            dragging: None,
+            icons: IconManager::new(),
+        }
+    }
+
+    /// The folder an entry leads to.
+    pub fn path_of(&self, target: &Target) -> PathBuf {
+        match target {
+            Target::Trash => kit_fs::trash::location(),
+            other => self
+                .dirs
+                .path(other)
+                .unwrap_or_else(|| self.dirs.home().to_path_buf()),
+        }
+    }
+
+    fn mark_changed(&mut self) {
+        if self.changed.is_none() {
+            self.changed = Some(Instant::now());
+        }
+    }
+
+    /// Writes the changes once they have been quiet for a moment.
+    pub fn tick(&mut self, ctx: &egui::Context) -> Option<SideEvent> {
+        let since = self.changed?;
+        let wait = SAVE_AFTER.saturating_sub(since.elapsed());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+            return None;
+        }
+        self.changed = None;
+        self.write_now()
+    }
+
+    /// The last write, when the window closes.
+    pub fn final_write(&mut self) -> Option<SideEvent> {
+        self.changed.take()?;
+        self.write_now()
+    }
+
+    fn write_now(&self) -> Option<SideEvent> {
+        if !self.may_save {
+            return None;
+        }
+        let store = self.store.clone()?;
+        Some(SideEvent::Write {
+            store,
+            json: self.places.to_json(),
+        })
+    }
+
+    /// The name shown for an entry.
+    pub fn name_of(&self, entry: &Entry) -> String {
+        if let Some(label) = &entry.label {
+            return label.clone();
+        }
+        match &entry.target {
+            Some(target) => match target.name_key() {
+                Some(key) => t(key).to_owned(),
+                None => {
+                    let path = self.path_of(target);
+                    if path == Path::new("/") {
+                        t("places.root").to_owned()
+                    } else {
+                        folder_title(&path)
+                    }
+                }
+            },
+            None => String::new(),
+        }
+    }
+
+    /// Draws the list. `current` is the folder of the shown pane, which is marked.
+    pub fn show(&mut self, ui: &mut Ui, current: Option<&Path>) -> Vec<SideEvent> {
+        let mut actions = Vec::new();
+        let mut slots: Vec<Slot> = Vec::new();
+        let groups: Vec<Group> = self.places.groups().to_vec();
+        let has_hidden = self.places.has_hidden();
+        let dragging_files = kit_dnd::is_active(ui.ctx());
+        let mut favorites_zones: Vec<Rect> = Vec::new();
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for group in groups.iter().filter(|g| !g.hidden) {
+                    if group.kind == Kind::Drives && group.entries.iter().all(|e| e.hidden) {
+                        continue;
+                    }
+                    let header = self.header(ui, group, current, &mut actions);
+                    if group.expanded {
+                        let mut shown = 0usize;
+                        for entry in &group.entries {
+                            if entry.hidden {
+                                continue;
+                            }
+                            self.entry(ui, group, entry, shown, current, &mut actions, &mut slots);
+                            shown += 1;
+                        }
+                        if group.kind != Kind::Drives {
+                            slots.push(Slot {
+                                kind: group.kind,
+                                index: group.entries.len(),
+                                y: ui.min_rect().bottom(),
+                                rect: Rect::from_min_max(
+                                    Pos2::new(header.left(), ui.min_rect().bottom() - 2.0),
+                                    Pos2::new(header.right(), ui.min_rect().bottom() + 2.0),
+                                ),
+                            });
+                        }
+                    }
+                    if group.kind == Kind::Favorites {
+                        // The header and, while files are dragged, a strip below the list take
+                        // folders as new favorites; over an entry a folder goes into it.
+                        favorites_zones.push(header);
+                        if dragging_files {
+                            favorites_zones
+                                .push(ui.allocate_space(vec2(ui.available_width(), ROW)).1);
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+                // Blank area: what is hidden can be shown again.
+                let rest = ui.allocate_response(
+                    vec2(ui.available_width(), ui.available_height().max(8.0)),
+                    Sense::click(),
+                );
+                rest.context_menu(|ui| {
+                    if has_hidden && ui.button(t("places.show_hidden")).clicked() {
+                        actions.push(Action::ShowAll);
+                        ui.close();
+                    }
+                });
+            });
+
+        self.files_onto_favorites(ui, &favorites_zones, &mut actions);
+        self.finish_drag(ui, &slots, &mut actions);
+        self.apply(actions)
+    }
+
+    // ---- drawing ----
+
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        group: &Group,
+        current: Option<&Path>,
+        actions: &mut Vec<Action>,
+    ) -> Rect {
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+        let visuals = ui.visuals();
+        let color = visuals.weak_text_color();
+        let chevron = if group.expanded {
+            "tree.chevronDown"
+        } else {
+            "tree.chevronRight"
+        };
+        paint_icon(
+            ui,
+            &mut self.icons,
+            chevron,
+            Pos2::new(rect.left() + 10.0, rect.center().y),
+            12.0,
+            color,
+        );
+        ui.painter().text(
+            Pos2::new(rect.left() + 22.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            t(group.kind.name_key()).to_uppercase(),
+            egui::TextStyle::Small.resolve(ui.style()),
+            color,
+        );
+        if response.clicked() {
+            actions.push(Action::Toggle(group.kind));
+        }
+        let hidden: Vec<&Entry> = group.entries.iter().filter(|e| e.hidden).collect();
+        response.context_menu(|ui| {
+            if group.kind == Kind::Favorites {
+                if let Some(folder) = current
+                    && ui.button(t("places.add_current")).clicked()
+                {
+                    actions.push(Action::AddFolder(folder.to_path_buf()));
+                    ui.close();
+                }
+                if ui.button(t("places.add_separator")).clicked() {
+                    actions.push(Action::AddSeparator);
+                    ui.close();
+                }
+            }
+            if !hidden.is_empty() {
+                ui.menu_button(t("places.hidden_entries"), |ui| {
+                    for entry in &hidden {
+                        if ui.button(self.name_of(entry)).clicked() {
+                            actions.push(Action::Show(entry.id));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            if ui.button(t("places.hide_group")).clicked() {
+                actions.push(Action::HideGroup(group.kind));
+                ui.close();
+            }
+        });
+        rect
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn entry(
+        &mut self,
+        ui: &mut Ui,
+        group: &Group,
+        entry: &Entry,
+        position: usize,
+        current: Option<&Path>,
+        actions: &mut Vec<Action>,
+        slots: &mut Vec<Slot>,
+    ) -> Rect {
+        let can_move = group.kind != Kind::Drives;
+        if entry.is_separator() {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::click_and_drag());
+            ui.painter().hline(
+                rect.left() + 10.0..=rect.right() - 10.0,
+                rect.center().y,
+                egui::Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.5)),
+            );
+            self.drag_source(&response, entry.id, can_move);
+            slots.push(Slot {
+                kind: group.kind,
+                index: self.index_of(group.kind, entry.id).unwrap_or(position),
+                y: rect.top(),
+                rect,
+            });
+            response.context_menu(|ui| {
+                if ui.button(t("places.remove")).clicked() {
+                    actions.push(Action::Remove(entry.id));
+                    ui.close();
+                }
+            });
+            return rect;
+        }
+
+        let target = entry.target.clone();
+        let path = target.as_ref().map(|t| self.path_of(t));
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+        let here = path.as_deref().zip(current).is_some_and(|(p, c)| p == c);
+        let is_trash = target == Some(Target::Trash);
+
+        // Files dragged from a pane: a folder takes them. The trash is not a folder.
+        let mut drop_ok = None;
+        if kit_dnd::is_active(ui.ctx()) && !is_trash {
+            let over = kit_dnd::pointer(ui.ctx()).is_some_and(|p| rect.contains(p));
+            if over && let Some(folder) = &path {
+                drop_ok = Some(kit_dnd::offer(
+                    ui.ctx(),
+                    kit_dnd::Offer {
+                        folder: folder.clone(),
+                        label: self.name_of(entry),
+                        device: None,
+                    },
+                ));
+            }
+        }
+
+        let visuals = ui.visuals();
+        if let Some(ok) = drop_ok {
+            let accent = if ok {
+                visuals.selection.bg_fill
+            } else {
+                Color32::from_rgb(0xd9, 0x53, 0x4f)
+            };
+            ui.painter().rect_filled(
+                rect.shrink2(vec2(4.0, 1.0)),
+                4.0,
+                accent.gamma_multiply(0.35),
+            );
+            ui.painter().rect_stroke(
+                rect.shrink2(vec2(4.0, 1.0)),
+                4.0,
+                egui::Stroke::new(1.5, accent),
+                egui::StrokeKind::Inside,
+            );
+        } else if here {
+            ui.painter()
+                .rect_filled(rect.shrink2(vec2(4.0, 1.0)), 4.0, visuals.selection.bg_fill);
+        } else if response.hovered() && self.dragging.is_none() {
+            ui.painter().rect_filled(
+                rect.shrink2(vec2(4.0, 1.0)),
+                4.0,
+                visuals.widgets.hovered.weak_bg_fill,
+            );
+        }
+        let text_color = if here {
+            visuals.selection.stroke.color
+        } else {
+            visuals.text_color()
+        };
+        paint_icon(
+            ui,
+            &mut self.icons,
+            entry.icon_name(),
+            Pos2::new(rect.left() + INDENT + ICON / 2.0, rect.center().y),
+            ICON,
+            text_color,
+        );
+        let text_left = rect.left() + INDENT + ICON + 8.0;
+
+        let renaming_here = self.renaming.as_ref().is_some_and(|r| r.id == entry.id);
+        if renaming_here {
+            self.rename_field(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(text_left - 2.0, rect.top() + 2.0),
+                    Pos2::new(rect.right() - 4.0, rect.bottom() - 2.0),
+                ),
+                actions,
+            );
+        } else {
+            ui.painter().text(
+                Pos2::new(text_left, rect.center().y),
+                Align2::LEFT_CENTER,
+                self.name_of(entry),
+                egui::TextStyle::Body.resolve(ui.style()),
+                text_color,
+            );
+        }
+
+        if let Some(path) = &path {
+            let tip = if is_trash {
+                t("places.trash_tip").to_owned()
+            } else {
+                path.display().to_string()
+            };
+            response.clone().on_hover_text(tip);
+        }
+        if !renaming_here {
+            if response.clicked()
+                && let Some(path) = &path
+            {
+                actions.push(Action::Go(path.clone()));
+            }
+            if response.middle_clicked()
+                && let Some(path) = &path
+            {
+                actions.push(Action::NewTab(path.clone()));
+            }
+        }
+        self.drag_source(&response, entry.id, can_move && !renaming_here);
+        if can_move {
+            slots.push(Slot {
+                kind: group.kind,
+                index: self.index_of(group.kind, entry.id).unwrap_or(position),
+                y: rect.top(),
+                rect,
+            });
+        }
+        self.entry_menu(&response, entry, path.as_deref(), actions);
+        rect
+    }
+
+    /// The place of an entry in its group, counting the hidden ones.
+    fn index_of(&self, kind: Kind, id: u64) -> Option<usize> {
+        self.places
+            .groups()
+            .iter()
+            .find(|g| g.kind == kind)?
+            .entries
+            .iter()
+            .position(|e| e.id == id)
+    }
+
+    fn drag_source(&mut self, response: &egui::Response, id: u64, allowed: bool) {
+        if allowed && response.drag_started() {
+            self.dragging = Some(id);
+        }
+    }
+
+    fn entry_menu(
+        &mut self,
+        response: &egui::Response,
+        entry: &Entry,
+        path: Option<&Path>,
+        actions: &mut Vec<Action>,
+    ) {
+        let is_trash = entry.target == Some(Target::Trash);
+        response.context_menu(|ui| {
+            if let Some(path) = path {
+                if ui.button(t("places.open")).clicked() {
+                    actions.push(Action::Go(path.to_path_buf()));
+                    ui.close();
+                }
+                if !is_trash && ui.button(t("places.open_tab")).clicked() {
+                    actions.push(Action::NewTab(path.to_path_buf()));
+                    ui.close();
+                }
+                ui.separator();
+            }
+            if ui.button(t("places.rename")).clicked() {
+                actions.push(Action::BeginRename(entry.id));
+                ui.close();
+            }
+            ui.menu_button(t("places.icon"), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(220.0);
+                    for &name in CHOICES {
+                        let on = entry.icon_name() == name;
+                        if icon_button(ui, &mut self.icons, name, "", true, on).clicked() {
+                            actions.push(Action::Icon(entry.id, Some(name)));
+                            ui.close();
+                        }
+                    }
+                });
+                if entry.icon.is_some() && ui.button(t("places.icon_reset")).clicked() {
+                    actions.push(Action::Icon(entry.id, None));
+                    ui.close();
+                }
+            });
+            ui.separator();
+            if entry.is_custom() {
+                if ui.button(t("places.remove")).clicked() {
+                    actions.push(Action::Remove(entry.id));
+                    ui.close();
+                }
+            } else if ui.button(t("places.hide")).clicked() {
+                actions.push(Action::Hide(entry.id));
+                ui.close();
+            }
+        });
+    }
+
+    fn rename_field(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+        let Some(state) = self.renaming.as_mut() else {
+            return;
+        };
+        let id = Id::new(("places-rename", state.id));
+        let edit = egui::TextEdit::singleline(&mut state.text).id(id);
+        let response = ui.put(rect, edit);
+        if state.fresh {
+            response.request_focus();
+            state.fresh = false;
+        }
+        let (enter, escape) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if escape {
+            self.renaming = None;
+        } else if enter || response.lost_focus() {
+            actions.push(Action::Rename(state.id, state.text.clone()));
+            self.renaming = None;
+        }
+    }
+
+    // ---- drags ----
+
+    /// Folders dragged from a pane onto the favorites become favorites.
+    fn files_onto_favorites(&mut self, ui: &Ui, zones: &[Rect], actions: &mut Vec<Action>) {
+        let ctx = ui.ctx();
+        let Some(payload) = kit_dnd::payload(ctx) else {
+            return;
+        };
+        let pointer = kit_dnd::pointer(ctx);
+        let Some(zone) = zones
+            .iter()
+            .find(|z| pointer.is_some_and(|p| z.contains(p)))
+        else {
+            return;
+        };
+        let folders: Vec<PathBuf> = payload
+            .items
+            .iter()
+            .filter(|i| i.is_dir)
+            .map(|i| i.path.clone())
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let accent = ui.visuals().selection.bg_fill;
+        ui.painter().rect_filled(
+            zone.shrink2(vec2(4.0, 1.0)),
+            4.0,
+            accent.gamma_multiply(0.35),
+        );
+        ui.painter().rect_stroke(
+            zone.shrink2(vec2(4.0, 1.0)),
+            4.0,
+            egui::Stroke::new(1.5, accent),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            zone.center(),
+            Align2::CENTER_CENTER,
+            tf(
+                "places.drop_favorite",
+                &[("count", &folders.len().to_string())],
+            ),
+            egui::TextStyle::Small.resolve(ui.style()),
+            ui.visuals().text_color(),
+        );
+        if !ctx.input(|i| i.pointer.any_down()) {
+            actions.push(Action::AddFolders(folders));
+            kit_dnd::cancel(ctx);
+        }
+    }
+
+    /// Draws the line where a dragged entry would land and, on release, moves it.
+    fn finish_drag(&mut self, ui: &Ui, slots: &[Slot], actions: &mut Vec<Action>) {
+        let Some(id) = self.dragging else {
+            return;
+        };
+        let ctx = ui.ctx();
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let best = pointer.and_then(|p| {
+            slots
+                .iter()
+                .filter(|s| s.rect.x_range().contains(p.x))
+                .min_by(|a, b| (a.y - p.y).abs().total_cmp(&(b.y - p.y).abs()))
+        });
+        if let Some(slot) = best {
+            let accent = ui.visuals().selection.bg_fill;
+            ui.painter().hline(
+                slot.rect.left() + 6.0..=slot.rect.right() - 6.0,
+                slot.y,
+                egui::Stroke::new(2.0, accent),
+            );
+        }
+        if ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint();
+            return;
+        }
+        self.dragging = None;
+        if let Some(slot) = best {
+            actions.push(Action::Move {
+                id,
+                kind: slot.kind,
+                index: slot.index,
+            });
+        }
+    }
+
+    // ---- changes ----
+
+    fn apply(&mut self, actions: Vec<Action>) -> Vec<SideEvent> {
+        let mut events = Vec::new();
+        let mut changed = false;
+        for action in actions {
+            match action {
+                Action::Go(path) => events.push(SideEvent::Go(path)),
+                Action::NewTab(path) => events.push(SideEvent::NewTab(path)),
+                Action::Toggle(kind) => {
+                    self.places.toggle_group(kind);
+                    changed = true;
+                }
+                Action::BeginRename(id) => {
+                    if let Some(entry) = self.places.find(id) {
+                        let text = self.name_of(entry);
+                        self.renaming = Some(Renaming {
+                            id,
+                            text,
+                            fresh: true,
+                        });
+                    }
+                }
+                Action::Rename(id, text) => {
+                    // The name of the place itself is the same as none: keep it unset.
+                    let unchanged = self
+                        .places
+                        .find(id)
+                        .is_some_and(|e| e.label.is_none() && self.name_of(e) == text);
+                    if !unchanged {
+                        self.places.rename(id, &text);
+                        changed = true;
+                    }
+                }
+                Action::Icon(id, icon) => {
+                    self.places.set_icon(id, icon);
+                    changed = true;
+                }
+                Action::Hide(id) => {
+                    self.places.set_hidden(id, true);
+                    changed = true;
+                }
+                Action::Show(id) => {
+                    self.places.set_hidden(id, false);
+                    changed = true;
+                }
+                Action::HideGroup(kind) => {
+                    self.places.set_group_hidden(kind, true);
+                    changed = true;
+                }
+                Action::ShowAll => {
+                    self.places.show_all();
+                    changed = true;
+                }
+                Action::Remove(id) => changed |= self.places.remove(id),
+                Action::AddFolder(path) => changed |= self.add_favorite(path, &mut events),
+                Action::AddFolders(paths) => {
+                    for path in paths {
+                        changed |= self.add_favorite(path, &mut events);
+                    }
+                }
+                Action::AddSeparator => {
+                    self.places.add_separator();
+                    changed = true;
+                }
+                Action::Move { id, kind, index } => {
+                    // The index counts the entry itself if it is in the same group and before.
+                    let before = self.index_of(kind, id).is_some_and(|from| from < index);
+                    let index = if before { index - 1 } else { index };
+                    changed |= self.places.move_entry(id, kind, index);
+                }
+            }
+        }
+        if changed {
+            self.mark_changed();
+        }
+        events
+    }
+
+    fn add_favorite(&mut self, path: PathBuf, events: &mut Vec<SideEvent>) -> bool {
+        if self.places.add_favorite(path.clone(), None) {
+            return true;
+        }
+        events.push(SideEvent::Message(tf(
+            "places.already",
+            &[("name", &folder_title(&path))],
+        )));
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sidebar() -> Sidebar {
+        Sidebar::new(
+            Places::default(),
+            UserDirs::parse(Path::new("/home/x"), ""),
+            None,
+            false,
+        )
+    }
+
+    fn favorites(s: &Sidebar) -> Vec<(u64, PathBuf)> {
+        s.places
+            .groups()
+            .iter()
+            .filter(|g| g.kind == Kind::Favorites)
+            .flat_map(|g| g.entries.iter())
+            .filter_map(|e| match &e.target {
+                Some(Target::Path { path }) => Some((e.id, path.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Runs one frame with the sidebar in it and some input.
+    fn frame(s: &mut Sidebar, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<SideEvent> {
+        let mut out = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(240.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            out = s.show(ui, Some(Path::new("/home/x/Documents")));
+        });
+        output.textures_delta.clear();
+        out
+    }
+
+    fn click(at: Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![egui::Event::PointerMoved(at), press(true), press(false)]
+    }
+
+    #[test]
+    fn entries_are_named_by_the_system_unless_the_user_renamed_them() {
+        let mut s = sidebar();
+        let home = s.places.groups()[0].entries[0].clone();
+        assert_eq!(s.name_of(&home), t("place.home"));
+        s.apply(vec![Action::Rename(home.id, "Mine".into())]);
+        let home = s.places.find(home.id).cloned().unwrap();
+        assert_eq!(s.name_of(&home), "Mine");
+        // The same text as the place's own name is no name of the user's.
+        let docs = s.places.groups()[0].entries[2].clone();
+        s.apply(vec![Action::Rename(
+            docs.id,
+            t("place.documents").to_owned(),
+        )]);
+        assert_eq!(s.places.find(docs.id).unwrap().label, None);
+    }
+
+    #[test]
+    fn a_folder_is_a_favorite_once_and_the_user_is_told_otherwise() {
+        let mut s = sidebar();
+        let events = s.apply(vec![Action::AddFolder("/data/a".into())]);
+        assert!(events.is_empty());
+        let events = s.apply(vec![Action::AddFolders(vec![
+            "/data/a".into(),
+            "/data/b".into(),
+        ])]);
+        assert!(matches!(events.as_slice(), [SideEvent::Message(_)]));
+        let paths: Vec<_> = favorites(&s).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(paths, [PathBuf::from("/data/a"), PathBuf::from("/data/b")]);
+    }
+
+    #[test]
+    fn moving_down_in_the_same_group_lands_before_the_wanted_place() {
+        let mut s = sidebar();
+        s.apply(vec![Action::AddFolders(vec![
+            "/a".into(),
+            "/b".into(),
+            "/c".into(),
+        ])]);
+        let ids: Vec<u64> = favorites(&s).iter().map(|(id, _)| *id).collect();
+        // "a" dropped on the line before the end of the list: after "c".
+        s.apply(vec![Action::Move {
+            id: ids[0],
+            kind: Kind::Favorites,
+            index: 3,
+        }]);
+        let order: Vec<u64> = favorites(&s).iter().map(|(id, _)| *id).collect();
+        assert_eq!(order, [ids[1], ids[2], ids[0]]);
+        s.apply(vec![Action::Move {
+            id: ids[0],
+            kind: Kind::Favorites,
+            index: 0,
+        }]);
+        let order: Vec<u64> = favorites(&s).iter().map(|(id, _)| *id).collect();
+        assert_eq!(order, ids);
+    }
+
+    #[test]
+    fn a_click_on_an_entry_goes_there_and_the_middle_button_opens_a_tab() {
+        let mut s = sidebar();
+        let ctx = egui::Context::default();
+        // The first row is the header of the places, the second the home folder.
+        let at = Pos2::new(80.0, 8.0 + ROW + ROW / 2.0);
+        frame(&mut s, &ctx, Vec::new());
+        let mut events = frame(&mut s, &ctx, click(at, egui::PointerButton::Primary));
+        events.extend(frame(&mut s, &ctx, Vec::new()));
+        assert_eq!(events, [SideEvent::Go(PathBuf::from("/home/x"))]);
+
+        let events = frame(&mut s, &ctx, click(at, egui::PointerButton::Middle));
+        assert_eq!(events, [SideEvent::NewTab(PathBuf::from("/home/x"))]);
+    }
+
+    #[test]
+    fn a_click_on_a_header_folds_the_group_and_that_is_saved_after_a_pause() {
+        let dir = std::env::temp_dir().join(format!("tablion-sidebar-{}", std::process::id()));
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test fixture in a folder of its own in the temp folder"
+        )]
+        {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        let mut s = Sidebar::new(
+            Places::default(),
+            UserDirs::parse(Path::new("/home/x"), ""),
+            Some(PlacesStore::new(&dir)),
+            true,
+        );
+        let ctx = egui::Context::default();
+        frame(&mut s, &ctx, Vec::new());
+        frame(
+            &mut s,
+            &ctx,
+            click(
+                Pos2::new(60.0, 8.0 + ROW / 2.0),
+                egui::PointerButton::Primary,
+            ),
+        );
+        frame(&mut s, &ctx, Vec::new());
+        assert!(!s.places.groups()[0].expanded);
+        assert!(s.tick(&ctx).is_none(), "a change waits for more changes");
+        std::thread::sleep(SAVE_AFTER + Duration::from_millis(50));
+        let Some(SideEvent::Write { store, json }) = s.tick(&ctx) else {
+            panic!("the change is written");
+        };
+        store.write(&json).unwrap();
+        let (back, _) = store.load();
+        assert!(!back.groups()[0].expanded);
+        assert!(s.tick(&ctx).is_none());
+    }
+
+    #[test]
+    fn a_sidebar_that_may_not_save_never_writes() {
+        let mut s = sidebar();
+        s.apply(vec![Action::Toggle(Kind::Places)]);
+        assert!(s.final_write().is_none());
+    }
+}

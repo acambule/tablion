@@ -6,19 +6,20 @@ use std::time::{Duration, Instant};
 
 use kit_app::menu::{Menu, MenuItem};
 use kit_app::{
-    Application, Catalogs, CommandDef, Context, StatusItem, StatusItems, StatusSide, eframe, egui,
-    t, tf,
+    Application, Catalogs, CommandDef, Context, StatusItem, StatusItems, StatusSide, View, eframe,
+    egui, t, tf,
 };
 use kit_clipboard::{Clipboard, FileList, Mode};
 use kit_fileops::FsError;
 use kit_fs::Status;
 use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
-use tablion_core::{Loaded, Store};
+use tablion_core::{Loaded, Places, PlacesStore, Store, UserDirs};
 
 use crate::desk::{Desk, Effect};
 use crate::fileops::{ClipAction, FileAction, Target};
 use crate::jobs::{Jobs, Notice};
 use crate::openwith::{AppChoice, OpenWith};
+use crate::places::{SideEvent, Sidebar};
 use kit_dnd::{Action as DndAction, Drop};
 
 const COMMANDS: &[CommandDef] = &[
@@ -230,6 +231,8 @@ pub struct Tablion {
     open_with: OpenWith,
     /// What the other program was last told about a drop at the pointer.
     drop_accepted: Option<bool>,
+    /// The places, favorites and drives next to the files.
+    sidebar: Sidebar,
     /// The trash folders to list instead of searching the system.
     #[cfg(test)]
     trashes_for_test: Option<Vec<PathBuf>>,
@@ -250,7 +253,11 @@ impl Default for Tablion {
         }));
         // One writer: two saves in a row must not overtake each other.
         tasks.lane("save", 1);
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
         Self {
+            sidebar: Sidebar::new(Places::default(), UserDirs::parse(&home, ""), None, false),
             tasks,
             window,
             desk: None,
@@ -313,6 +320,18 @@ impl Tablion {
             store,
             ..Self::default()
         }
+    }
+
+    /// The sidebar as it was saved, and where to save it.
+    pub fn with_places(
+        mut self,
+        places: Places,
+        dirs: UserDirs,
+        store: Option<PlacesStore>,
+        may_save: bool,
+    ) -> Self {
+        self.sidebar = Sidebar::new(places, dirs, store, may_save);
+        self
     }
 
     /// Keeps a journal of the file operations in this folder; at start it is searched for jobs
@@ -705,6 +724,35 @@ impl Tablion {
         });
     }
 
+    /// Carries out what the sidebar asked for.
+    fn handle_side(&mut self, events: Vec<SideEvent>, cx: &mut Context<'_>) {
+        for event in events {
+            match event {
+                SideEvent::Go(folder) => {
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.go_focused(folder);
+                    }
+                }
+                SideEvent::NewTab(folder) => {
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.open_folder(folder);
+                    }
+                }
+                SideEvent::Write { store, json } => self.write_places(store, json),
+                SideEvent::Message(text) => cx.message(text),
+            }
+        }
+    }
+
+    /// Writes the sidebar on a task of its own, in line with the other saves.
+    fn write_places(&self, store: PlacesStore, json: String) {
+        self.tasks.spawn(Spec::lane("save"), move |_| {
+            store
+                .write(&json)
+                .map_err(|e| Stop::failed(format!("{}: {e}", store.path().display())))
+        });
+    }
+
     /// Carries out what the desk asked for.
     fn handle(&mut self, effects: Vec<Effect>, cx: &mut Context<'_>) {
         for effect in effects {
@@ -853,6 +901,26 @@ impl Application for Tablion {
             .position(|m| m.id == "help")
             .unwrap_or(menus.len());
         menus.insert(at, tabs);
+    }
+
+    fn views(&self) -> &'static [View] {
+        &[View {
+            id: "places",
+            icon: "activity.files",
+        }]
+    }
+
+    fn view_ui(&mut self, view: &str, ui: &mut egui::Ui, cx: &mut Context<'_>) {
+        if view != "places" {
+            return;
+        }
+        let current = self.desk.as_ref().and_then(Desk::current_folder);
+        let events = self.sidebar.show(ui, current);
+        self.handle_side(events, cx);
+    }
+
+    fn icons(&self) -> &'static [(&'static str, &'static str)] {
+        crate::places_icons::ICONS
     }
 
     fn owns_center(&self) -> bool {
@@ -1026,6 +1094,9 @@ impl Application for Tablion {
 
     fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
         let now = Instant::now();
+        if let Some(event) = self.sidebar.tick(ctx) {
+            self.handle_side(vec![event], cx);
+        }
         let desk = self.desk(ctx);
         let notice = desk.take_notice();
         let effects = desk.tick(ctx, now);
@@ -1188,6 +1259,11 @@ impl Application for Tablion {
         }
         // The window is closed and no frame waits for this: the last state is written here, so
         // that it is complete.
+        if let Some(SideEvent::Write { store, json }) = self.sidebar.final_write()
+            && let Err(e) = store.write(&json)
+        {
+            tracing::error!("the sidebar could not be saved: {e}");
+        }
         if let Some(Effect::Write { store, json }) = self.desk.as_mut().and_then(Desk::final_write)
             && let Err(e) = store.write(&json)
         {

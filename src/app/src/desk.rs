@@ -383,6 +383,18 @@ impl Desk {
         }
     }
 
+    /// The folder of the focused pane, to mark it in the sidebar.
+    pub fn current_folder(&self) -> Option<&std::path::Path> {
+        self.focused().map(|(_, p)| p.folder())
+    }
+
+    /// Shows a folder in the focused pane (a pinned tab opens a new one).
+    pub fn go_focused(&mut self, folder: PathBuf) {
+        if let Some((_, pane)) = self.focused_mut() {
+            pane.go(folder);
+        }
+    }
+
     // ---- per frame ----
 
     /// Draws the desk into `ui` and carries out what the user asked for.

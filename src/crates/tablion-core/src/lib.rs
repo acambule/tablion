@@ -3,15 +3,19 @@
 
 mod clock;
 mod paths;
+mod places;
 mod state;
 mod store;
 
 pub use clock::SaveClock;
+pub use places::{Entry, Group, Kind, LoadError, Places, PlacesStore, Target, UserDirs};
 pub use state::{TabState, folder_title, fresh};
 pub use store::{Loaded, Notice, Store};
 
 /// The groups of Tablion: every tab carries a [`TabState`].
 pub type Groups = kit_workspaces::Workspaces<TabState>;
 
+#[cfg(test)]
+mod places_tests;
 #[cfg(test)]
 mod tests;
