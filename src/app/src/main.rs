@@ -13,15 +13,28 @@ mod places_icons;
 mod tests;
 
 fn main() -> kit_app::eframe::Result {
-    let argument = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // Relative paths are made absolute here: the copy that is already running has another
+    // working folder.
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/"));
+    let folders: Vec<std::path::PathBuf> =
+        kit_instance::paths_from_args(std::env::args_os().skip(1), &cwd)
+            .iter()
+            .map(|p| kit_instance::folder_of(p))
+            .collect();
     let (loaded, store) = saved_state();
     let (places, dirs, places_store, may_save) = saved_places();
-    kit_app::run(
-        identity::IDENTITY,
-        application::Tablion::new(argument, loaded, store)
-            .with_places(places, dirs, places_store, may_save)
-            .with_journal(kit_settings::state_dir().map(|d| d.join("journal"))),
-    )
+    let mut app = application::Tablion::new(None, loaded, store)
+        .with_arguments(folders.clone())
+        .with_places(places, dirs, places_store, may_save)
+        .with_journal(kit_settings::state_dir().map(|d| d.join("journal")));
+    // One copy only: a later start hands its folders over and ends. If that does not work, a
+    // second window is better than none.
+    match kit_instance::start(identity::IDENTITY.id, &folders, app.wake()) {
+        Ok(kit_instance::Start::Forwarded) => return Ok(()),
+        Ok(kit_instance::Start::Primary(instance)) => app = app.with_instance(instance),
+        Err(e) => eprintln!("single instance is off: {e}"),
+    }
+    kit_app::run(identity::IDENTITY, app)
 }
 
 /// The groups of the last session, read before the window opens: nothing waits for this yet.

@@ -227,7 +227,7 @@ pub struct Tablion {
     /// The groups, panes and tabs, made with the first frame.
     desk: Option<Desk>,
     /// The folder the command line names.
-    argument: Option<PathBuf>,
+    arguments: Vec<PathBuf>,
     /// What was read of the saved state, until the desk takes it.
     loaded: Option<Loaded>,
     store: Option<Store>,
@@ -246,6 +246,8 @@ pub struct Tablion {
     open_with: OpenWith,
     /// What the other program was last told about a drop at the pointer.
     drop_accepted: Option<bool>,
+    /// The socket for later starts of the program; none in tests.
+    instance: Option<kit_instance::Primary>,
     /// The places, favorites and drives next to the files.
     sidebar: Sidebar,
     /// Finds the drives; used on a task, one at a time.
@@ -282,6 +284,7 @@ impl Default for Tablion {
             .unwrap_or_else(|| PathBuf::from("/"));
         Self {
             sidebar: Sidebar::new(Places::default(), UserDirs::parse(&home, ""), None, false),
+            instance: None,
             scanner: Arc::default(),
             scanning: false,
             last_scan: None,
@@ -290,7 +293,7 @@ impl Default for Tablion {
             tasks,
             window,
             desk: None,
-            argument: None,
+            arguments: Vec::new(),
             loaded: None,
             store: None,
             home: std::env::var_os("HOME")
@@ -344,11 +347,33 @@ impl Tablion {
     /// that were saved, if there are any.
     pub fn new(argument: Option<PathBuf>, loaded: Option<Loaded>, store: Option<Store>) -> Self {
         Self {
-            argument,
+            arguments: argument.into_iter().collect(),
             loaded,
             store,
             ..Self::default()
         }
+    }
+
+    /// The folders the command line names, opened as tabs.
+    pub fn with_arguments(mut self, folders: Vec<PathBuf>) -> Self {
+        self.arguments = folders;
+        self
+    }
+
+    /// Wakes the window from another thread (before the window exists, nothing happens).
+    pub fn wake(&self) -> kit_instance::Wake {
+        let window = self.window.clone();
+        Arc::new(move || {
+            if let Some(ctx) = window.get() {
+                ctx.request_repaint();
+            }
+        })
+    }
+
+    /// The socket of this copy: later starts hand their folders over through it.
+    pub fn with_instance(mut self, instance: kit_instance::Primary) -> Self {
+        self.instance = Some(instance);
+        self
     }
 
     /// The sidebar as it was saved, and where to save it.
@@ -499,7 +524,7 @@ impl Tablion {
             if let Some(trashes) = self.trashes_for_test.take() {
                 desk.set_trashes_for_test(trashes);
             }
-            if let Some(folder) = self.argument.take() {
+            for folder in std::mem::take(&mut self.arguments) {
                 desk.open_folder(folder);
             }
             desk
@@ -773,6 +798,22 @@ impl Tablion {
                 SideEvent::Unmount { volume, eject } => self.unmount_volume(volume, eject),
             }
         }
+    }
+
+    /// Opens what later starts of the program asked for, and brings the window forward.
+    fn take_requests(&mut self, ctx: &egui::Context) {
+        let Some(instance) = &self.instance else {
+            return;
+        };
+        let requests = instance.poll();
+        if requests.is_empty() {
+            return;
+        }
+        let desk = self.desk(ctx);
+        for folder in requests.into_iter().flat_map(|r| r.folders) {
+            desk.open_folder(folder);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     /// Looks at the drives on a task and reports them if they changed.
@@ -1177,6 +1218,7 @@ impl Application for Tablion {
         if let Some(event) = self.sidebar.tick(ctx) {
             self.handle_side(vec![event], cx);
         }
+        self.take_requests(ctx);
         if self.watch_volumes {
             if !self.scanning && self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
                 self.scan_volumes();

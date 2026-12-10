@@ -30,6 +30,7 @@ kit-fs = { path = "../kit/kit-fs" }
 kit-clipboard = { path = "../kit/kit-clipboard" }
 kit-xdg = { path = "../kit/kit-xdg" }
 kit-volumes = { path = "../kit/kit-volumes" }
+kit-instance = { path = "../kit/kit-instance" }
 kit-dnd = { path = "../kit/kit-dnd" }
 raw-window-handle = "0.6"
 kit-pathbar = { path = "../kit/kit-pathbar" }

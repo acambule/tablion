@@ -1104,3 +1104,42 @@ fn a_drag_that_leaves_the_window_goes_on_as_a_drag_of_the_files() {
         })
     );
 }
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: the socket lives in a folder of its own in the temp folder"
+)]
+fn a_second_start_hands_its_folder_to_the_running_program() {
+    let dir = Temp::new("instance");
+    let socket = std::env::temp_dir().join(format!("tablion-{}-instance.sock", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    let app = Tablion::new(Some(dir.0.clone()), None, None);
+    let Ok(kit_instance::Start::Primary(primary)) =
+        kit_instance::start_at(&socket, &[], app.wake())
+    else {
+        panic!("the first start listens");
+    };
+    let mut app = KitApp::new(IDENTITY, app.with_instance(primary), Paths::default());
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    let tabs = counts(&mut app).1;
+
+    // The second start: it hands over the folder and would end.
+    let sub = dir.0.join("sub");
+    let second = kit_instance::start_at(
+        &socket,
+        std::slice::from_ref(&sub),
+        std::sync::Arc::new(|| {}),
+    );
+    assert!(matches!(second, Ok(kit_instance::Start::Forwarded)));
+
+    let end = Instant::now() + Duration::from_secs(3);
+    while counts(&mut app).1 == tabs && Instant::now() < end {
+        testing::frame(&mut app, &ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(counts(&mut app).1, tabs + 1);
+    settle(&mut app, &ctx);
+    assert_eq!(app.application().pane_folder(), Some(sub.as_path()));
+}

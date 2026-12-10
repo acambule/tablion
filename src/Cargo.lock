@@ -216,6 +216,7 @@ dependencies = [
  "kit-fileview",
  "kit-fs",
  "kit-icons",
+ "kit-instance",
  "kit-pathbar",
  "kit-settings",
  "kit-tasks",
@@ -1804,6 +1805,10 @@ dependencies = [
  "egui",
  "resvg",
 ]
+
+[[package]]
+name = "kit-instance"
+version = "0.1.0"
 
 [[package]]
 name = "kit-jsonc"

@@ -11,6 +11,7 @@ kit-fileview 0.13.0 770edbed1b46a24b
 kit-fs 0.10.0 15d8a04cb327146e
 kit-i18n 0.1.0 7b97203b6403e04a
 kit-icons 0.3.0 066e13a7d49dd5cb
+kit-instance 0.1.0 83ae19ccd552de78
 kit-jsonc 0.1.0 fc1600962b257396
 kit-keymap 0.1.0 baec0f5d8943566a
 kit-layout 0.1.0 80ca48968237542c
