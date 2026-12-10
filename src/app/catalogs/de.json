@@ -221,5 +221,13 @@
   "places.add_current": "Aktuellen Ordner hinzufügen",
   "places.add_separator": "Trennlinie hinzufügen",
   "places.drop_favorite": "Als Favorit hinzufügen ({count})",
-  "places.already": "„{name}“ ist schon ein Favorit."
+  "places.already": "„{name}“ ist schon ein Favorit.",
+  "places.mount": "Einhängen",
+  "places.unmount": "Aushängen",
+  "places.eject": "Auswerfen",
+  "places.mount_tip": "Nicht eingehängt ({device}); Klick hängt es ein",
+  "places.mount_failed": "Das Laufwerk konnte nicht eingehängt werden: {reason}",
+  "places.unmounted": "„{name}“ wurde ausgehängt.",
+  "places.ejected": "„{name}“ kann jetzt entfernt werden.",
+  "places.unmount_failed": "„{name}“ konnte nicht ausgehängt werden: {reason}"
 }

@@ -127,10 +127,16 @@ fn the_sidebar_survives_a_round_trip_without_the_drives() {
     let mut p = Places::default();
     p.add_favorite(PathBuf::from("/data/a"), None);
     p.add_separator();
-    p.set_drives(vec![path("/"), path("/mnt/x")]);
+    p.set_drives(vec![
+        (path("/"), "place.drive"),
+        (path("/mnt/x"), "place.usb"),
+    ]);
     p.toggle_group(Kind::Places);
     let json = p.to_json();
-    assert!(!json.contains("/mnt/x"));
+    assert!(
+        !json.contains("/mnt/x"),
+        "drives nobody changed are not saved"
+    );
     let back = Places::from_json(&json).unwrap();
     assert!(!back.groups()[0].expanded);
     assert_eq!(favorites(&back).len(), 2);
@@ -141,10 +147,13 @@ fn the_sidebar_survives_a_round_trip_without_the_drives() {
 #[test]
 fn the_drives_keep_the_names_the_user_gave() {
     let mut p = Places::default();
-    p.set_drives(vec![path("/mnt/x")]);
+    p.set_drives(vec![(path("/mnt/x"), "place.usb")]);
     let id = p.groups()[2].entries[0].id;
     p.rename(id, "Backup");
-    p.set_drives(vec![path("/mnt/y"), path("/mnt/x")]);
+    p.set_drives(vec![
+        (path("/mnt/y"), "place.drive"),
+        (path("/mnt/x"), "place.usb"),
+    ]);
     let second = &p.groups()[2].entries[1];
     assert_eq!((second.id, second.label.as_deref()), (id, Some("Backup")));
 }
@@ -194,4 +203,44 @@ fn the_store_keeps_a_damaged_file_and_never_saves_over_a_newer_one() {
 
     std::fs::write(store.path(), r#"{ "version": 9, "groups": [] }"#).unwrap();
     assert!(!store.load().1);
+}
+
+#[test]
+fn what_the_user_set_for_a_drive_survives_a_restart_and_an_unplugged_drive() {
+    let mut p = Places::default();
+    p.set_drives(vec![
+        (path("/mnt/x"), "place.usb"),
+        (path("/mnt/y"), "place.drive"),
+    ]);
+    let x = p.groups()[2].entries[0].id;
+    p.rename(x, "Backup");
+    p.set_hidden(p.groups()[2].entries[1].id, true);
+
+    // Unplugged: the entry is kept, out of sight.
+    p.set_drives(vec![(path("/mnt/y"), "place.drive")]);
+    let drives = &p.groups()[2].entries;
+    assert_eq!(drives.len(), 2);
+    assert!(
+        drives
+            .iter()
+            .any(|e| e.absent && e.label.as_deref() == Some("Backup"))
+    );
+
+    // After a restart nothing is there until the drives are listed.
+    let mut back = Places::from_json(&p.to_json()).unwrap();
+    assert_eq!(back.groups()[2].entries.len(), 2);
+    assert!(back.groups()[2].entries.iter().all(|e| e.absent));
+    back.set_drives(vec![
+        (path("/mnt/x"), "place.usb"),
+        (path("/mnt/z"), "place.drive"),
+    ]);
+    let drives = &back.groups()[2].entries;
+    assert_eq!(drives[0].label.as_deref(), Some("Backup"));
+    assert!(!drives[0].absent);
+    assert_eq!(drives[0].icon_name(), "place.usb");
+    assert_eq!(drives[1].label, None);
+    assert!(
+        drives[2].absent && drives[2].hidden,
+        "the hidden one waits out of sight"
+    );
 }

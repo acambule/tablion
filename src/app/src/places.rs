@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use kit_app::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Ui, vec2};
 use kit_app::{t, tf};
 use kit_icons::{IconManager, icon_button, paint_icon};
+use kit_volumes::{Kind as VolumeKind, Volume};
 use tablion_core::{Entry, Group, Kind, Places, PlacesStore, Target, UserDirs, folder_title};
 
 /// How long a change waits for further changes before it is written.
@@ -46,6 +47,10 @@ pub enum SideEvent {
     Write { store: PlacesStore, json: String },
     /// Tell the user.
     Message(String),
+    /// Mount this device, then show it.
+    Mount(String),
+    /// Unmount (and for a plugged-in disk power it off).
+    Unmount { volume: Volume, eject: bool },
 }
 
 /// A change the user asked for while the list was drawn; made after it was drawn.
@@ -64,6 +69,8 @@ enum Action {
     AddFolder(PathBuf),
     AddFolders(Vec<PathBuf>),
     AddSeparator,
+    Mount(String),
+    Unmount { volume: Volume, eject: bool },
     Move { id: u64, kind: Kind, index: usize },
 }
 
@@ -91,6 +98,7 @@ pub struct Sidebar {
     /// The entry that is dragged to another place in the list.
     dragging: Option<u64>,
     icons: IconManager,
+    volumes: Vec<Volume>,
 }
 
 impl Sidebar {
@@ -104,18 +112,58 @@ impl Sidebar {
             renaming: None,
             dragging: None,
             icons: IconManager::new(),
+            volumes: Vec::new(),
         }
     }
 
-    /// The folder an entry leads to.
-    pub fn path_of(&self, target: &Target) -> PathBuf {
+    /// The folder an entry leads to; none for a drive that is not mounted.
+    pub fn path_of(&self, target: &Target) -> Option<PathBuf> {
         match target {
-            Target::Trash => kit_fs::trash::location(),
-            other => self
-                .dirs
-                .path(other)
-                .unwrap_or_else(|| self.dirs.home().to_path_buf()),
+            Target::Trash => Some(kit_fs::trash::location()),
+            Target::Volume { .. } => None,
+            other => self.dirs.path(other),
         }
+    }
+
+    /// The drive an entry stands for.
+    fn volume_of(&self, target: &Target) -> Option<&Volume> {
+        match target {
+            Target::Path { path } => self
+                .volumes
+                .iter()
+                .find(|v| v.point.as_deref() == Some(path.as_path())),
+            Target::Volume { device } => self
+                .volumes
+                .iter()
+                .find(|v| v.device.as_deref() == Some(device.as_str())),
+            _ => None,
+        }
+    }
+
+    /// The drives as the system lists them now; they replace the ones shown.
+    pub fn set_volumes(&mut self, volumes: Vec<Volume>) {
+        let drives = volumes
+            .iter()
+            .filter_map(|v| {
+                let target = match (&v.point, &v.device) {
+                    (Some(point), _) => Target::Path {
+                        path: point.clone(),
+                    },
+                    (None, Some(device)) => Target::Volume {
+                        device: device.clone(),
+                    },
+                    (None, None) => return None,
+                };
+                let icon = match v.kind {
+                    VolumeKind::Root | VolumeKind::Fixed => "place.drive",
+                    VolumeKind::Removable => "place.usb",
+                    VolumeKind::Network => "place.cloud",
+                };
+                Some((target, icon))
+            })
+            .collect();
+        self.volumes = volumes;
+        self.places.set_drives(drives);
     }
 
     fn mark_changed(&mut self) {
@@ -161,14 +209,12 @@ impl Sidebar {
         match &entry.target {
             Some(target) => match target.name_key() {
                 Some(key) => t(key).to_owned(),
-                None => {
-                    let path = self.path_of(target);
-                    if path == Path::new("/") {
-                        t("places.root").to_owned()
-                    } else {
-                        folder_title(&path)
-                    }
-                }
+                None => match (self.volume_of(target), self.path_of(target)) {
+                    (_, Some(path)) if path == Path::new("/") => t("places.root").to_owned(),
+                    (Some(volume), _) if !volume.name().is_empty() => volume.name(),
+                    (_, Some(path)) => folder_title(&path),
+                    _ => String::new(),
+                },
             },
             None => String::new(),
         }
@@ -188,14 +234,16 @@ impl Sidebar {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for group in groups.iter().filter(|g| !g.hidden) {
-                    if group.kind == Kind::Drives && group.entries.iter().all(|e| e.hidden) {
+                    if group.kind == Kind::Drives
+                        && group.entries.iter().all(|e| e.hidden || e.absent)
+                    {
                         continue;
                     }
                     let header = self.header(ui, group, current, &mut actions);
                     if group.expanded {
                         let mut shown = 0usize;
                         for entry in &group.entries {
-                            if entry.hidden {
+                            if entry.hidden || entry.absent {
                                 continue;
                             }
                             self.entry(ui, group, entry, shown, current, &mut actions, &mut slots);
@@ -278,7 +326,11 @@ impl Sidebar {
         if response.clicked() {
             actions.push(Action::Toggle(group.kind));
         }
-        let hidden: Vec<&Entry> = group.entries.iter().filter(|e| e.hidden).collect();
+        let hidden: Vec<&Entry> = group
+            .entries
+            .iter()
+            .filter(|e| e.hidden && !e.absent)
+            .collect();
         response.context_menu(|ui| {
             if group.kind == Kind::Favorites {
                 if let Some(folder) = current
@@ -347,7 +399,8 @@ impl Sidebar {
         }
 
         let target = entry.target.clone();
-        let path = target.as_ref().map(|t| self.path_of(t));
+        let path = target.as_ref().and_then(|t| self.path_of(t));
+        let volume = target.as_ref().and_then(|t| self.volume_of(t)).cloned();
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
         let here = path.as_deref().zip(current).is_some_and(|(p, c)| p == c);
@@ -432,6 +485,11 @@ impl Sidebar {
             );
         }
 
+        if let (None, Some(Target::Volume { device })) = (&path, &target) {
+            response
+                .clone()
+                .on_hover_text(tf("places.mount_tip", &[("device", device)]));
+        }
         if let Some(path) = &path {
             let tip = if is_trash {
                 t("places.trash_tip").to_owned()
@@ -445,6 +503,11 @@ impl Sidebar {
                 && let Some(path) = &path
             {
                 actions.push(Action::Go(path.clone()));
+            }
+            if response.clicked()
+                && let Some(Target::Volume { device }) = &target
+            {
+                actions.push(Action::Mount(device.clone()));
             }
             if response.middle_clicked()
                 && let Some(path) = &path
@@ -461,7 +524,14 @@ impl Sidebar {
                 rect,
             });
         }
-        self.entry_menu(&response, entry, path.as_deref(), actions);
+        self.entry_menu(
+            &response,
+            entry,
+            path.as_deref(),
+            volume,
+            group.kind,
+            actions,
+        );
         rect
     }
 
@@ -487,6 +557,8 @@ impl Sidebar {
         response: &egui::Response,
         entry: &Entry,
         path: Option<&Path>,
+        volume: Option<Volume>,
+        kind: Kind,
         actions: &mut Vec<Action>,
     ) {
         let is_trash = entry.target == Some(Target::Trash);
@@ -522,8 +594,34 @@ impl Sidebar {
                     ui.close();
                 }
             });
+            if let Some(volume) = &volume {
+                if volume.can_unmount() {
+                    if ui.button(t("places.unmount")).clicked() {
+                        actions.push(Action::Unmount {
+                            volume: volume.clone(),
+                            eject: false,
+                        });
+                        ui.close();
+                    }
+                    if volume.kind == VolumeKind::Removable
+                        && ui.button(t("places.eject")).clicked()
+                    {
+                        actions.push(Action::Unmount {
+                            volume: volume.clone(),
+                            eject: true,
+                        });
+                        ui.close();
+                    }
+                } else if let Some(device) = &volume.device
+                    && !volume.is_mounted()
+                    && ui.button(t("places.mount")).clicked()
+                {
+                    actions.push(Action::Mount(device.clone()));
+                    ui.close();
+                }
+            }
             ui.separator();
-            if entry.is_custom() {
+            if entry.is_custom() && kind != Kind::Drives {
                 if ui.button(t("places.remove")).clicked() {
                     actions.push(Action::Remove(entry.id));
                     ui.close();
@@ -707,6 +805,10 @@ impl Sidebar {
                     for path in paths {
                         changed |= self.add_favorite(path, &mut events);
                     }
+                }
+                Action::Mount(device) => events.push(SideEvent::Mount(device)),
+                Action::Unmount { volume, eject } => {
+                    events.push(SideEvent::Unmount { volume, eject });
                 }
                 Action::AddSeparator => {
                     self.places.add_separator();
@@ -906,5 +1008,93 @@ mod tests {
         let mut s = sidebar();
         s.apply(vec![Action::Toggle(Kind::Places)]);
         assert!(s.final_write().is_none());
+    }
+
+    fn volume(point: Option<&str>, device: &str, label: &str, kind: VolumeKind) -> Volume {
+        Volume {
+            device: Some(device.into()),
+            disk: Some("/dev/sdx".into()),
+            point: point.map(PathBuf::from),
+            label: Some(label.into()),
+            fs: "vfat".into(),
+            kind,
+            size: None,
+        }
+    }
+
+    fn drives(s: &Sidebar) -> Vec<(String, String, bool)> {
+        s.places
+            .groups()
+            .iter()
+            .filter(|g| g.kind == Kind::Drives)
+            .flat_map(|g| g.entries.iter())
+            .filter(|e| !e.absent)
+            .map(|e| (s.name_of(e), e.icon_name().to_owned(), e.target.is_some()))
+            .collect()
+    }
+
+    #[test]
+    fn drives_are_named_by_label_and_get_the_icon_of_their_kind() {
+        let mut s = sidebar();
+        s.set_volumes(vec![
+            volume(Some("/"), "/dev/nvme0n1p2", "", VolumeKind::Root),
+            volume(
+                Some("/run/media/me/STICK"),
+                "/dev/sdb1",
+                "STICK",
+                VolumeKind::Removable,
+            ),
+            volume(None, "/dev/sdc1", "CARD", VolumeKind::Removable),
+        ]);
+        assert_eq!(
+            drives(&s),
+            [
+                (t("places.root").to_owned(), "place.drive".to_owned(), true),
+                ("STICK".to_owned(), "place.usb".to_owned(), true),
+                ("CARD".to_owned(), "place.usb".to_owned(), true),
+            ]
+        );
+        // A drive is never a favorite, and cannot be removed from the list.
+        let id = s.places.groups()[2].entries[1].id;
+        s.apply(vec![Action::Remove(id)]);
+        assert_eq!(drives(&s).len(), 3);
+        s.apply(vec![Action::AddFolder("/run/media/me/STICK".into())]);
+        assert_eq!(favorites(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_click_on_a_drive_that_is_not_mounted_asks_to_mount_it() {
+        let mut s = sidebar();
+        s.set_volumes(vec![
+            volume(Some("/"), "/dev/nvme0n1p2", "", VolumeKind::Root),
+            volume(None, "/dev/sdc1", "CARD", VolumeKind::Removable),
+        ]);
+        s.apply(vec![Action::Toggle(Kind::Places)]);
+        let ctx = egui::Context::default();
+        // Headers of the three groups, then the root and the card.
+        let card = Pos2::new(80.0, 8.0 + 3.0 * ROW + 2.0 * 6.0 + ROW + ROW / 2.0);
+        frame(&mut s, &ctx, Vec::new());
+        let mut events = frame(&mut s, &ctx, click(card, egui::PointerButton::Primary));
+        events.extend(frame(&mut s, &ctx, Vec::new()));
+        assert_eq!(events, [SideEvent::Mount("/dev/sdc1".into())]);
+    }
+
+    #[test]
+    fn a_hidden_drive_stays_hidden_when_the_list_is_made_again() {
+        let mut s = sidebar();
+        let list = || {
+            vec![
+                volume(Some("/"), "/dev/nvme0n1p2", "", VolumeKind::Root),
+                volume(Some("/mnt/x"), "/dev/sdb1", "X", VolumeKind::Fixed),
+            ]
+        };
+        s.set_volumes(list());
+        let id = s.places.groups()[2].entries[1].id;
+        s.apply(vec![Action::Hide(id)]);
+        s.set_volumes(list());
+        assert!(s.places.groups()[2].entries[1].hidden);
+        s.set_volumes(vec![]);
+        s.set_volumes(list());
+        assert!(s.places.groups()[2].entries.iter().any(|e| e.hidden));
     }
 }

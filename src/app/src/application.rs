@@ -1,7 +1,7 @@
 //! Tablion: the application on top of the kit.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use kit_app::menu::{Menu, MenuItem};
@@ -185,6 +185,18 @@ pub enum Report {
     },
     /// Ark has extracted the files that were dropped.
     Extracted,
+    /// The drives of the machine, when they differ from the last time.
+    Volumes(Vec<kit_volumes::Volume>),
+    /// The look at the drives is over; the next one may start.
+    ScanDone,
+    /// A drive was mounted (where) or could not be.
+    Mounted(Result<PathBuf, String>),
+    /// A drive was unmounted, or could not be.
+    Unmounted {
+        name: String,
+        eject: bool,
+        result: Result<(), String>,
+    },
     /// Entries were dropped with no key held; whether they are moved or copied is now known.
     DropSettled {
         folder: PathBuf,
@@ -197,6 +209,9 @@ pub enum Report {
         apps: Vec<AppChoice>,
     },
 }
+
+/// How often the drives are looked at.
+const SCAN_EVERY: Duration = Duration::from_secs(3);
 
 /// How long a paste waits for the program that holds the clipboard.
 const PASTE_WAIT: Duration = Duration::from_secs(5);
@@ -233,6 +248,15 @@ pub struct Tablion {
     drop_accepted: Option<bool>,
     /// The places, favorites and drives next to the files.
     sidebar: Sidebar,
+    /// Finds the drives; used on a task, one at a time.
+    scanner: Arc<Mutex<kit_volumes::Scanner>>,
+    /// Whether a look at the drives is under way.
+    scanning: bool,
+    last_scan: Option<Instant>,
+    /// Ask `lsblk` again at the next look (after mounting or unmounting).
+    force_scan: bool,
+    /// Whether the drives are watched at all: from the window on, not in tests.
+    watch_volumes: bool,
     /// The trash folders to list instead of searching the system.
     #[cfg(test)]
     trashes_for_test: Option<Vec<PathBuf>>,
@@ -258,6 +282,11 @@ impl Default for Tablion {
             .unwrap_or_else(|| PathBuf::from("/"));
         Self {
             sidebar: Sidebar::new(Places::default(), UserDirs::parse(&home, ""), None, false),
+            scanner: Arc::default(),
+            scanning: false,
+            last_scan: None,
+            force_scan: false,
+            watch_volumes: false,
             tasks,
             window,
             desk: None,
@@ -740,8 +769,58 @@ impl Tablion {
                 }
                 SideEvent::Write { store, json } => self.write_places(store, json),
                 SideEvent::Message(text) => cx.message(text),
+                SideEvent::Mount(device) => self.mount_volume(device),
+                SideEvent::Unmount { volume, eject } => self.unmount_volume(volume, eject),
             }
         }
+    }
+
+    /// Looks at the drives on a task and reports them if they changed.
+    fn scan_volumes(&mut self) {
+        self.scanning = true;
+        self.last_scan = Some(Instant::now());
+        let scanner = self.scanner.clone();
+        let force = std::mem::take(&mut self.force_scan);
+        self.tasks.spawn(Spec::lane("volumes"), move |job| {
+            let found = scanner.lock().ok().and_then(|mut s| s.scan(force));
+            if let Some(found) = found {
+                job.send(Report::Volumes(found));
+            }
+            job.send(Report::ScanDone);
+            Ok(())
+        });
+    }
+
+    /// Mounts a drive on a task; when it is done the folder is shown.
+    fn mount_volume(&mut self, device: String) {
+        self.force_scan = true;
+        self.tasks.spawn(Spec::lane("volume-actions"), move |job| {
+            job.send(Report::Mounted(kit_volumes::mount(&device)));
+            Ok(())
+        });
+    }
+
+    /// Unmounts a drive on a task, and powers the disk off for an eject.
+    fn unmount_volume(&mut self, volume: kit_volumes::Volume, eject: bool) {
+        self.force_scan = true;
+        self.tasks.spawn(Spec::lane("volume-actions"), move |job| {
+            let name = match volume.name() {
+                n if n.is_empty() => volume.point.as_ref().map(|p| p.display().to_string()),
+                n => Some(n),
+            }
+            .unwrap_or_default();
+            let result = if eject {
+                kit_volumes::eject(&volume)
+            } else {
+                kit_volumes::unmount(&volume)
+            };
+            job.send(Report::Unmounted {
+                name,
+                eject,
+                result,
+            });
+            Ok(())
+        });
     }
 
     /// Writes the sidebar on a task of its own, in line with the other saves.
@@ -1087,6 +1166,7 @@ impl Application for Tablion {
         // Zoom is the table's own (Ctrl+wheel and the commands), not the one of the whole window.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let _ = self.window.set(cc.egui_ctx.clone());
+        self.watch_volumes = true;
         if self.clipboard.is_none() {
             self.connect_clipboard(cc);
         }
@@ -1096,6 +1176,12 @@ impl Application for Tablion {
         let now = Instant::now();
         if let Some(event) = self.sidebar.tick(ctx) {
             self.handle_side(vec![event], cx);
+        }
+        if self.watch_volumes {
+            if !self.scanning && self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
+                self.scan_volumes();
+            }
+            ctx.request_repaint_after(SCAN_EVERY);
         }
         let desk = self.desk(ctx);
         let notice = desk.take_notice();
@@ -1220,6 +1306,47 @@ impl Application for Tablion {
                     targets,
                     copy,
                 }),
+                Event::Message {
+                    message: Report::Volumes(volumes),
+                    ..
+                } => self.sidebar.set_volumes(volumes),
+                Event::Message {
+                    message: Report::ScanDone,
+                    ..
+                } => self.scanning = false,
+                Event::Message {
+                    message: Report::Mounted(result),
+                    ..
+                } => match result {
+                    Ok(path) => {
+                        if let Some(desk) = self.desk.as_mut() {
+                            desk.go_focused(path);
+                        }
+                    }
+                    Err(reason) => cx.message(tf("places.mount_failed", &[("reason", &reason)])),
+                },
+                Event::Message {
+                    message:
+                        Report::Unmounted {
+                            name,
+                            eject,
+                            result,
+                        },
+                    ..
+                } => match result {
+                    Ok(()) => {
+                        let key = if eject {
+                            "places.ejected"
+                        } else {
+                            "places.unmounted"
+                        };
+                        cx.message(tf(key, &[("name", &name)]));
+                    }
+                    Err(reason) => cx.message(tf(
+                        "places.unmount_failed",
+                        &[("name", &name), ("reason", &reason)],
+                    )),
+                },
                 Event::Message {
                     message: Report::Extracted,
                     ..

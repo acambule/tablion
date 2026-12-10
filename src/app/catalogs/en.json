@@ -221,5 +221,13 @@
   "places.add_current": "Add Current Folder",
   "places.add_separator": "Add Separator",
   "places.drop_favorite": "Add as favorite ({count})",
-  "places.already": "“{name}” is a favorite already."
+  "places.already": "“{name}” is a favorite already.",
+  "places.mount": "Mount",
+  "places.unmount": "Unmount",
+  "places.eject": "Eject",
+  "places.mount_tip": "Not mounted ({device}); click to mount it",
+  "places.mount_failed": "The drive could not be mounted: {reason}",
+  "places.unmounted": "“{name}” was unmounted.",
+  "places.ejected": "“{name}” can be removed now.",
+  "places.unmount_failed": "“{name}” could not be unmounted: {reason}"
 }

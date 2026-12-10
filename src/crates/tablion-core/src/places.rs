@@ -35,6 +35,10 @@ pub enum Target {
         #[serde(with = "one")]
         path: PathBuf,
     },
+    /// A drive that is plugged in and not mounted; it is mounted when it is opened.
+    Volume {
+        device: String,
+    },
 }
 
 impl Target {
@@ -50,6 +54,7 @@ impl Target {
             Self::Videos => "place.videos",
             Self::Trash => "trash",
             Self::Path { .. } => "tree.folder",
+            Self::Volume { .. } => "place.usb",
         }
     }
 
@@ -64,7 +69,7 @@ impl Target {
             Self::Pictures => Some("place.pictures"),
             Self::Videos => Some("place.videos"),
             Self::Trash => Some("place.trash"),
-            Self::Path { .. } => None,
+            Self::Path { .. } | Self::Volume { .. } => None,
         }
     }
 }
@@ -106,6 +111,12 @@ pub struct Entry {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// The icon of the kind of drive, until the user chooses one.
+    #[serde(skip)]
+    pub base_icon: &'static str,
+    /// A drive that is not there now; only what the user set for it is kept.
+    #[serde(skip)]
+    pub absent: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -120,6 +131,8 @@ impl Entry {
             label: None,
             icon: None,
             hidden: false,
+            base_icon: "",
+            absent: false,
         }
     }
 
@@ -130,11 +143,18 @@ impl Entry {
             label: None,
             icon: None,
             hidden: false,
+            base_icon: "",
+            absent: false,
         }
     }
 
     pub fn is_separator(&self) -> bool {
         self.target.is_none()
+    }
+
+    /// Whether the user changed anything about this entry.
+    fn is_customized(&self) -> bool {
+        self.label.is_some() || self.icon.is_some() || self.hidden
     }
 
     /// Whether the user made this entry (it can be removed, the system's can only be hidden).
@@ -146,6 +166,7 @@ impl Entry {
     pub fn icon_name(&self) -> &str {
         match (&self.icon, &self.target) {
             (Some(icon), _) => icon,
+            (None, Some(_)) if !self.base_icon.is_empty() => self.base_icon,
             (None, Some(target)) => target.default_icon(),
             (None, None) => "",
         }
@@ -238,6 +259,11 @@ impl Places {
         };
         this.repair();
         this.number();
+        for group in this.groups.iter_mut().filter(|g| g.kind == Kind::Drives) {
+            for entry in &mut group.entries {
+                entry.absent = true;
+            }
+        }
         Ok(this)
     }
 
@@ -248,11 +274,13 @@ impl Places {
                 .groups
                 .iter()
                 .map(|g| Group {
-                    entries: if g.kind == Kind::Drives {
-                        Vec::new()
-                    } else {
-                        g.entries.clone()
-                    },
+                    // Of the drives only what the user set is kept.
+                    entries: g
+                        .entries
+                        .iter()
+                        .filter(|e| g.kind != Kind::Drives || e.is_customized())
+                        .cloned()
+                        .collect(),
                     ..g.clone()
                 })
                 .collect(),
@@ -312,23 +340,34 @@ impl Places {
         self.groups.iter_mut().find(|g| g.kind == kind)
     }
 
-    /// Replaces the drives (they are listed by the program, not saved).
-    pub fn set_drives(&mut self, drives: Vec<Target>) {
+    /// Replaces the drives (they are listed by the program). Each comes with the icon of its
+    /// kind. A drive that is gone keeps what the user set for it, out of sight.
+    pub fn set_drives(&mut self, drives: Vec<(Target, &'static str)>) {
+        let old: Vec<Entry> = self
+            .groups
+            .iter()
+            .filter(|g| g.kind == Kind::Drives)
+            .flat_map(|g| g.entries.iter().cloned())
+            .collect();
         let mut entries: Vec<Entry> = Vec::new();
-        for target in drives {
-            // The user may have renamed or hidden a drive: keep that for the same path.
-            let old = self
-                .groups
+        for (target, icon) in drives {
+            let mut entry = old
                 .iter()
-                .filter(|g| g.kind == Kind::Drives)
-                .flat_map(|g| g.entries.iter())
-                .find(|e| e.target.as_ref() == Some(&target));
-            let mut entry = old.cloned().unwrap_or_else(|| Entry::place(target));
+                .find(|e| e.target.as_ref() == Some(&target))
+                .cloned()
+                .unwrap_or_else(|| Entry::place(target));
+            entry.base_icon = icon;
+            entry.absent = false;
             if entry.id == 0 {
-                entry.id = self.next_id;
-                self.next_id += 1;
+                entry.id = self.fresh_id();
             }
             entries.push(entry);
+        }
+        for mut gone in old {
+            if gone.is_customized() && !entries.iter().any(|e| e.target == gone.target) {
+                gone.absent = true;
+                entries.push(gone);
+            }
         }
         if let Some(group) = self.group_mut(Kind::Drives) {
             group.entries = entries;
@@ -355,6 +394,7 @@ impl Places {
         let exists = self
             .groups
             .iter()
+            .filter(|g| g.kind != Kind::Drives)
             .flat_map(|g| g.entries.iter())
             .any(|e| matches!(&e.target, Some(Target::Path { path: p }) if *p == path));
         if exists {
@@ -386,7 +426,7 @@ impl Places {
 
     /// Removes an entry the user made (or a separator). The system's are only hidden.
     pub fn remove(&mut self, id: u64) -> bool {
-        for group in &mut self.groups {
+        for group in self.groups.iter_mut().filter(|g| g.kind != Kind::Drives) {
             if let Some(at) = group
                 .entries
                 .iter()
@@ -574,7 +614,7 @@ impl UserDirs {
             Target::Music => ("MUSIC", "Music"),
             Target::Pictures => ("PICTURES", "Pictures"),
             Target::Videos => ("VIDEOS", "Videos"),
-            Target::Trash => return None,
+            Target::Trash | Target::Volume { .. } => return None,
             Target::Path { path } => return Some(path.clone()),
         };
         Some(

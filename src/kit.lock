@@ -23,6 +23,7 @@ kit-templates 0.1.0 08c598d371bf850e
 kit-terminal 0.1.1 109a7e5bae2a80c7
 kit-terminal-view 0.1.0 b586654ce0009138
 kit-theme 0.1.0 b4dba23448828153
+kit-volumes 0.1.0 2593c56ee49693ef
 kit-workspaces 0.1.0 7266f61b4e5f861a
 kit-workspaces-view 0.2.0 628950d8a3217af0
 kit-xdg 0.1.0 7a9adb337df92851

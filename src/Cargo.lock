@@ -220,6 +220,7 @@ dependencies = [
  "kit-settings",
  "kit-tasks",
  "kit-terminal-view",
+ "kit-volumes",
  "kit-workspaces",
  "kit-workspaces-view",
  "kit-xdg",
@@ -1900,6 +1901,13 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "kit-jsonc",
+ "serde_json",
+]
+
+[[package]]
+name = "kit-volumes"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 
