@@ -157,3 +157,71 @@ fn the_system_has_programs_for_text_and_folders() {
         assert!(!names.is_empty(), "{mime}");
     }
 }
+
+#[test]
+fn a_default_is_put_first_and_other_lines_stay() {
+    let old = "# mine\n[Added Associations]\ntext/plain=kate.desktop;\n\n[Default Applications]\ninode/directory=org.kde.dolphin.desktop;thunar.desktop;\nimage/png=gwenview.desktop;\n\n[Removed Associations]\ninode/directory=tablion.desktop;other.desktop;\n";
+    let new = crate::with_default(old, "inode/directory", "tablion.desktop");
+    assert_eq!(
+        new,
+        "# mine\n[Added Associations]\ntext/plain=kate.desktop;\n\n[Default Applications]\ninode/directory=tablion.desktop;org.kde.dolphin.desktop;thunar.desktop;\nimage/png=gwenview.desktop;\n\n[Removed Associations]\ninode/directory=other.desktop;\n"
+    );
+    // Again: nothing changes.
+    assert_eq!(
+        crate::with_default(&new, "inode/directory", "tablion.desktop"),
+        new
+    );
+}
+
+#[test]
+fn a_default_is_added_where_there_was_none() {
+    let up = crate::with_default("", "inode/directory", "t.desktop");
+    assert_eq!(up, "[Default Applications]\ninode/directory=t.desktop;\n");
+    let up = crate::with_default(
+        "[Default Applications]\na/b=x.desktop;\n",
+        "inode/directory",
+        "t.desktop",
+    );
+    assert_eq!(
+        up,
+        "[Default Applications]\ninode/directory=t.desktop;\na/b=x.desktop;\n"
+    );
+    let up = crate::with_default(
+        "[Added Associations]\na/b=x.desktop;",
+        "inode/directory",
+        "t.desktop",
+    );
+    assert_eq!(
+        up,
+        "[Added Associations]\na/b=x.desktop;\n\n[Default Applications]\ninode/directory=t.desktop;\n"
+    );
+    // A block that held only this program is gone.
+    let up = crate::with_default(
+        "[Removed Associations]\ninode/directory=t.desktop;\n[Default Applications]\n",
+        "inode/directory",
+        "t.desktop",
+    );
+    assert_eq!(
+        up,
+        "[Removed Associations]\n[Default Applications]\ninode/directory=t.desktop;\n"
+    );
+}
+
+#[test]
+fn the_choice_and_the_entry_are_written_for_the_user() {
+    let home = scratch("choice");
+    let dirs = Dirs {
+        data: vec![home.join("share")],
+        config: vec![home.join("config")],
+        languages: vec![],
+    };
+    let file = crate::set_default(&dirs, "inode/directory", "t.desktop").unwrap();
+    assert_eq!(
+        fs::read_to_string(file).unwrap(),
+        "[Default Applications]\ninode/directory=t.desktop;\n"
+    );
+    assert!(crate::install_entry(&dirs, "t.desktop", "[Desktop Entry]\n").unwrap());
+    assert!(!crate::install_entry(&dirs, "t.desktop", "[Desktop Entry]\n").unwrap());
+    assert!(home.join("share/applications/t.desktop").exists());
+    assert!(crate::set_default(&Dirs::default(), "a/b", "x.desktop").is_err());
+}

@@ -2,6 +2,7 @@
 //! brought back after a crash (rule R13 in `docs/architektur.md`).
 
 mod clock;
+pub mod desktop;
 mod paths;
 mod places;
 mod state;

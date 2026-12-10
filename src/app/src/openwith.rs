@@ -64,6 +64,20 @@ impl OpenWith {
             .collect()
     }
 
+    /// Makes Tablion the program for folders: its desktop entry is put in the data folder of
+    /// the user unless the system has one, then `mimeapps.list` names it. The next look at
+    /// the programs reads the files again.
+    pub fn make_default(&self, dirs: &Dirs, exe: &Path) -> Result<(), String> {
+        use tablion_core::desktop::{FOLDER_TYPE, ID, entry};
+        let known = Catalog::load(dirs).app(ID).is_some();
+        if !known {
+            kit_xdg::install_entry(dirs, ID, &entry(exe)).map_err(|e| format!("{ID}: {e}"))?;
+        }
+        kit_xdg::set_default(dirs, FOLDER_TYPE, ID).map_err(|e| format!("mimeapps.list: {e}"))?;
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(())
+    }
+
     /// Starts the program with the files.
     pub fn launch(&self, id: &str, paths: &[PathBuf]) -> Result<(), String> {
         let catalog = self.catalog();
@@ -121,5 +135,72 @@ mod tests {
         assert!(open_with.list(&dir).is_empty(), "no editor opens a folder");
         assert!(open_with.launch("missing.desktop", &[]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tablion_becomes_the_program_for_folders_and_its_entry_takes_paths() {
+        let home = std::env::temp_dir().join(format!("tablion-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let dirs = Dirs {
+            data: vec![home.join("share")],
+            config: vec![home.join("config")],
+            languages: vec![],
+        };
+        // The user had chosen another program before.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "test fixture in a folder of its own"
+        )]
+        {
+            std::fs::create_dir_all(home.join("config")).expect("folder");
+            std::fs::write(
+                home.join("config/mimeapps.list"),
+                "[Default Applications]\ninode/directory=other.desktop;\n",
+            )
+            .expect("file");
+        }
+        let open_with = OpenWith::default();
+        open_with
+            .make_default(&dirs, Path::new("/opt/my apps/tablion"))
+            .expect("written");
+
+        let catalog = Catalog::load(&dirs);
+        let first = catalog.apps_for("inode/directory");
+        assert_eq!(
+            first.first().map(|a| a.id.as_str()),
+            Some("tablion.desktop")
+        );
+        let list = std::fs::read_to_string(home.join("config/mimeapps.list")).expect("file");
+        assert!(
+            list.contains("inode/directory=tablion.desktop;other.desktop;"),
+            "{list}"
+        );
+
+        // The entry hands every path over (%U), also with a space in the program's own path.
+        let app = catalog.app("tablion.desktop").expect("installed");
+        let command = kit_xdg::command(app, &[PathBuf::from("/a b"), PathBuf::from("/c")]);
+        assert_eq!(command.len(), 1);
+        let words: Vec<String> = command[0]
+            .iter()
+            .map(|w| w.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            words.first().map(String::as_str),
+            Some("/opt/my apps/tablion")
+        );
+        assert!(
+            words.iter().any(|w| w.ends_with("/a%20b") || w == "/a b"),
+            "{words:?}"
+        );
+        assert!(words.iter().any(|w| w.ends_with("/c")), "{words:?}");
+        // A second time changes nothing.
+        open_with
+            .make_default(&dirs, Path::new("/opt/my apps/tablion"))
+            .expect("again");
+        assert_eq!(
+            std::fs::read_to_string(home.join("config/mimeapps.list")).expect("file"),
+            list
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

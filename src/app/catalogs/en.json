@@ -229,5 +229,8 @@
   "places.mount_failed": "The drive could not be mounted: {reason}",
   "places.unmounted": "“{name}” was unmounted.",
   "places.ejected": "“{name}” can be removed now.",
-  "places.unmount_failed": "“{name}” could not be unmounted: {reason}"
+  "places.unmount_failed": "“{name}” could not be unmounted: {reason}",
+  "command.app.defaultManager": "Make Tablion the Default File Manager",
+  "default.done": "Tablion now opens folders for other programs.",
+  "default.failed": "Tablion could not be made the default file manager: {reason}"
 }

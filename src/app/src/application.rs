@@ -65,6 +65,7 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("file.newFolder", "files"),
     CommandDef::new("file.newFile", "files"),
     CommandDef::new("job.panel", "files"),
+    CommandDef::new("app.defaultManager", "files"),
     CommandDef::new("job.cancel", "files"),
     CommandDef::new("tab.new", "tabs"),
     CommandDef::new("tab.reopen", "tabs"),
@@ -185,6 +186,8 @@ pub enum Report {
     },
     /// Ark has extracted the files that were dropped.
     Extracted,
+    /// Whether Tablion is the program for folders now, or why not.
+    DefaultManager(Result<(), String>),
     /// The drives of the machine, when they differ from the last time.
     Volumes(Vec<kit_volumes::Volume>),
     /// The look at the drives is over; the next one may start.
@@ -816,6 +819,18 @@ impl Tablion {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    /// Makes Tablion the program for folders, on a task: files are read and written.
+    fn make_default_manager(&self) {
+        let open_with = self.open_with.clone();
+        self.tasks.spawn(Spec::lane("open-with"), move |job| {
+            let result = std::env::current_exe()
+                .map_err(|e| e.to_string())
+                .and_then(|exe| open_with.make_default(&kit_xdg::Dirs::from_env(), &exe));
+            job.send(Report::DefaultManager(result));
+            Ok(())
+        });
+    }
+
     /// Looks at the drives on a task and reports them if they changed.
     fn scan_volumes(&mut self) {
         self.scanning = true;
@@ -987,6 +1002,8 @@ impl Application for Tablion {
                     MenuItem::Command("job.panel"),
                     MenuItem::Command("job.cancel"),
                     MenuItem::Separator,
+                    MenuItem::Command("app.defaultManager"),
+                    MenuItem::Separator,
                 ],
             );
         }
@@ -1092,6 +1109,10 @@ impl Application for Tablion {
             if let Some(jobs) = self.jobs.as_mut() {
                 jobs.cancel_all();
             }
+            return true;
+        }
+        if command == "app.defaultManager" {
+            self.make_default_manager();
             return true;
         }
         if command == "job.panel" {
@@ -1352,6 +1373,13 @@ impl Application for Tablion {
                     message: Report::Volumes(volumes),
                     ..
                 } => self.sidebar.set_volumes(volumes),
+                Event::Message {
+                    message: Report::DefaultManager(result),
+                    ..
+                } => match result {
+                    Ok(()) => cx.message(t("default.done").to_owned()),
+                    Err(reason) => cx.message(tf("default.failed", &[("reason", &reason)])),
+                },
                 Event::Message {
                     message: Report::ScanDone,
                     ..

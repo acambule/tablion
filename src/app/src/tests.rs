@@ -1143,3 +1143,21 @@ fn a_second_start_hands_its_folder_to_the_running_program() {
     settle(&mut app, &ctx);
     assert_eq!(app.application().pane_folder(), Some(sub.as_path()));
 }
+
+#[test]
+fn the_default_file_manager_command_is_in_the_file_menu_and_usable() {
+    let dir = Temp::new("default-manager");
+    let (app, _ctx) = started(&dir);
+    assert!(app.application().enabled_for_test("app.defaultManager"));
+    let mut menus = vec![kit_app::menu::Menu {
+        id: "file",
+        items: Vec::new(),
+    }];
+    app.application().menus(&mut menus);
+    let in_file_menu = menus
+        .iter()
+        .filter(|m| m.id == "file")
+        .flat_map(|m| m.items.iter())
+        .any(|i| matches!(i, kit_app::menu::MenuItem::Command("app.defaultManager")));
+    assert!(in_file_menu);
+}

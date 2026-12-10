@@ -229,5 +229,8 @@
   "places.mount_failed": "Das Laufwerk konnte nicht eingehängt werden: {reason}",
   "places.unmounted": "„{name}“ wurde ausgehängt.",
   "places.ejected": "„{name}“ kann jetzt entfernt werden.",
-  "places.unmount_failed": "„{name}“ konnte nicht ausgehängt werden: {reason}"
+  "places.unmount_failed": "„{name}“ konnte nicht ausgehängt werden: {reason}",
+  "command.app.defaultManager": "Tablion zum Standard-Dateimanager machen",
+  "default.done": "Tablion öffnet jetzt Ordner für andere Programme.",
+  "default.failed": "Tablion konnte nicht zum Standard-Dateimanager werden: {reason}"
 }

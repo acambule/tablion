@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Tablion
+GenericName=File Manager
+GenericName[de]=Dateimanager
+Comment=Browse files in tabs, groups and split views
+Comment[de]=Dateien in Tabs, Gruppen und geteilten Ansichten verwalten
+Exec=tablion %U
+Icon=system-file-manager
+Terminal=false
+StartupNotify=true
+StartupWMClass=tablion
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;explorer;manager;
+Keywords[de]=Dateien;Ordner;Explorer;Dateimanager;
