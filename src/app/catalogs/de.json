@@ -232,5 +232,20 @@
   "places.unmount_failed": "„{name}“ konnte nicht ausgehängt werden: {reason}",
   "command.app.defaultManager": "Tablion zum Standard-Dateimanager machen",
   "default.done": "Tablion öffnet jetzt Ordner für andere Programme.",
-  "default.failed": "Tablion konnte nicht zum Standard-Dateimanager werden: {reason}"
+  "default.failed": "Tablion konnte nicht zum Standard-Dateimanager werden: {reason}",
+  "command.nav.search": "Namen suchen",
+  "search.hint": "Dateien und Ordner in diesem Ordner und darunter suchen (* und ? gehen)",
+  "search.start": "Suchen",
+  "search.stop": "Anhalten",
+  "search.close": "Suche schließen (Esc)",
+  "search.idle": "Name eintippen und Enter drücken.",
+  "search.running": "Suche läuft … {count} Treffer",
+  "search.cancelled": "Angehalten – {count} Treffer bis dahin",
+  "search.failed": "Die Suche ist fehlgeschlagen: {reason}",
+  "search.none": "Nichts gefunden.",
+  "search.done": "{count} Treffer in {visited} Einträgen",
+  "search.limited": "nur die ersten {max} Treffer",
+  "search.unreadable": "{count} Ordner nicht lesbar (Maus darauf für die Liste)",
+  "search.open": "Öffnen",
+  "search.reveal": "Im Ordner anzeigen"
 }

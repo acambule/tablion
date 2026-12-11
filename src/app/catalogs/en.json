@@ -232,5 +232,20 @@
   "places.unmount_failed": "“{name}” could not be unmounted: {reason}",
   "command.app.defaultManager": "Make Tablion the Default File Manager",
   "default.done": "Tablion now opens folders for other programs.",
-  "default.failed": "Tablion could not be made the default file manager: {reason}"
+  "default.failed": "Tablion could not be made the default file manager: {reason}",
+  "command.nav.search": "Search Names",
+  "search.hint": "Search files and folders in this folder and below (* and ? work)",
+  "search.start": "Search",
+  "search.stop": "Stop",
+  "search.close": "Close search (Esc)",
+  "search.idle": "Type a name and press Enter.",
+  "search.running": "Searching … {count} hits",
+  "search.cancelled": "Stopped – {count} hits so far",
+  "search.failed": "The search failed: {reason}",
+  "search.none": "Nothing found.",
+  "search.done": "{count} hits in {visited} entries",
+  "search.limited": "only the first {max} hits",
+  "search.unreadable": "{count} folders not readable (hover for the list)",
+  "search.open": "Open",
+  "search.reveal": "Show in Folder"
 }

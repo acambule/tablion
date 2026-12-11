@@ -530,6 +530,13 @@ impl Desk {
         }
     }
 
+    /// Searches in the focused pane and waits for the end; the number of hits (tests).
+    #[cfg(test)]
+    pub fn search_for_test(&mut self, text: &str) -> usize {
+        self.focused_mut()
+            .map_or(0, |(_, pane)| pane.search_for_test(text).len())
+    }
+
     /// Lists these trash folders in every list instead of searching the system (tests).
     #[cfg(test)]
     pub fn set_trashes_for_test(&mut self, trashes: Vec<PathBuf>) {

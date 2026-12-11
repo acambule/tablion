@@ -5,6 +5,7 @@ mod clock;
 pub mod desktop;
 mod paths;
 mod places;
+pub mod search;
 mod state;
 mod store;
 
@@ -18,5 +19,7 @@ pub type Groups = kit_workspaces::Workspaces<TabState>;
 
 #[cfg(test)]
 mod places_tests;
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tests;

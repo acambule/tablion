@@ -18,6 +18,7 @@ use tablion_core::TabState;
 
 use crate::fileops::{ClipAction, FileAction, Target, is_temporary};
 use crate::openwith::AppChoice;
+use crate::search::{SearchEvent, SearchView};
 
 /// Answers of the readers taken in per frame.
 const EVENTS_PER_FRAME: usize = 256;
@@ -132,6 +133,9 @@ pub struct Pane {
     paste_available: bool,
     /// A text for the clipboard of the window, put there while drawing.
     copy_text: Option<String>,
+    wake: Wake,
+    /// The name search; while it is open, its hits take the place of the list.
+    search: Option<SearchView>,
 }
 
 impl Pane {
@@ -140,7 +144,9 @@ impl Pane {
             pinned: false,
             events: Vec::new(),
             bar: PathBar::new(wake.clone()),
-            fs: Fs::new(wake),
+            fs: Fs::new(wake.clone()),
+            wake,
+            search: None,
             tree: FolderTree::new(start.clone(), Excludes::default(), false),
             table: TableState::default(),
             grid: GridState::default(),
@@ -275,6 +281,7 @@ impl Pane {
     fn show_folder(&mut self, select: Option<PathBuf>) {
         // Answers for the old folder are of no use any more.
         self.fs.cancel_all();
+        self.close_search();
         self.tree = FolderTree::new(
             self.history.current().to_owned(),
             Excludes::default(),
@@ -355,6 +362,9 @@ impl Pane {
 
     /// Whether the list has the keyboard.
     pub fn focused(&self) -> bool {
+        if self.search.is_some() {
+            return false;
+        }
         match self.view {
             ViewMode::Details => self.table.focused,
             ViewMode::Icons | ViewMode::Compact => self.grid.focused,
@@ -428,9 +438,13 @@ impl Pane {
                 .filter_map(|r| r.size)
                 .sum()
         };
+        let (entries, selected, bytes) = match &self.search {
+            Some(search) => (search.hits().len(), search.selected_count(), 0),
+            None => (rows.len(), selection.len(), bytes),
+        };
         Summary {
-            entries: rows.len(),
-            selected: selection.len(),
+            entries,
+            selected,
             bytes,
             state: self.tree.status(self.tree.root()),
             zoom: self.zoom(),
@@ -498,8 +512,17 @@ impl Pane {
 
     pub fn enabled(&self, command: &str) -> Option<bool> {
         let trash = self.is_trash();
+        if let Some(search) = &self.search {
+            let selected = search.selected_count() > 0;
+            match command {
+                "file.open" | "file.copyPath" => return Some(selected),
+                _ if command.starts_with("file.") => return Some(false),
+                _ => {}
+            }
+        }
         let selected = !self.selection().is_empty();
         match command {
+            "nav.search" => Some(!trash),
             "nav.back" => Some(self.can_back()),
             "nav.forward" => Some(self.can_forward()),
             "nav.up" => Some(self.can_up()),
@@ -559,6 +582,10 @@ impl Pane {
             });
             return true;
         }
+        if self.search.is_some() && command.starts_with("file.") {
+            self.search_command(command);
+            return true;
+        }
         if matches!(command, "file.open" | "file.openTab" | "file.copyPath") {
             self.open_command(command);
             return true;
@@ -571,6 +598,7 @@ impl Pane {
             "nav.forward" => self.forward(),
             "nav.up" => self.up(),
             "nav.location" => self.edit_location(),
+            "nav.search" => self.open_search(),
             "nav.trash" => self.go(kit_fs::trash::location()),
             "view.refresh" => self.refresh(),
             "view.hidden" => self.toggle_hidden(),
@@ -664,6 +692,11 @@ impl Pane {
 
     /// The selected entries with the identity the listing showed (R5).
     pub fn targets(&self) -> Vec<Target> {
+        // The hits of a search are not the folder: no file operation works on what is hidden
+        // behind them (R5).
+        if self.search.is_some() {
+            return Vec::new();
+        }
         let selection = self.selection();
         self.tree
             .rows_cached()
@@ -849,6 +882,9 @@ impl Pane {
 
     /// Takes in what the background readers found. Call it once per frame.
     pub fn tick(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.tick();
+        }
         let events = self.fs.poll(EVENTS_PER_FRAME);
         if events
             .iter()
@@ -1020,6 +1056,14 @@ impl Pane {
             self.table.focus();
             self.grid.focus();
         }
+        if self.search.is_some() {
+            self.show_search(ui, &mut out);
+            if let Some(text) = self.copy_text.take() {
+                ui.ctx().copy_text(text);
+            }
+            out.append(&mut self.events);
+            return out;
+        }
         let events = match self.view {
             ViewMode::Details => self
                 .table
@@ -1070,6 +1114,137 @@ impl Pane {
         }
         out.append(&mut self.events);
         out
+    }
+
+    /// Opens the search bar (or gives its text field the keyboard again). The search looks in
+    /// the folder that is shown; the trash has no folders to look in.
+    pub fn open_search(&mut self) {
+        if self.is_trash() {
+            return;
+        }
+        match &mut self.search {
+            Some(search) => search.focus(),
+            None => {
+                self.search = Some(SearchView::new(
+                    self.wake.clone(),
+                    self.history.current().to_owned(),
+                ));
+            }
+        }
+    }
+
+    /// Closes the search, stops it if it runs, and gives the list the keyboard.
+    pub fn close_search(&mut self) {
+        if self.search.take().is_some() {
+            self.focus();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn searching(&self) -> bool {
+        self.search.is_some()
+    }
+
+    /// Searches `text` in the folder and waits for the end (tests).
+    #[cfg(test)]
+    pub fn search_for_test(&mut self, text: &str) -> Vec<tablion_core::search::Hit> {
+        self.open_search();
+        let (folder, hidden) = (self.history.current().to_owned(), self.show_hidden);
+        if let Some(search) = &mut self.search {
+            search.text = text.to_owned();
+            search.start(folder, hidden);
+        }
+        let begun = Instant::now();
+        while self.search.as_ref().is_some_and(|s| s.running()) && begun.elapsed().as_secs() < 10 {
+            self.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.search
+            .as_ref()
+            .map(|s| s.hits().to_vec())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn select_hit_for_test(&mut self, path: &Path) {
+        if let Some(search) = &mut self.search {
+            search.select_for_test(path);
+        }
+    }
+
+    /// The hits of the search, in place of the list.
+    fn show_search(&mut self, ui: &mut Ui, out: &mut Vec<PaneEvent>) {
+        let folder = self.history.current().to_owned();
+        let hidden = self.show_hidden;
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let events = search.show(ui, &mut self.icons, &folder, hidden);
+        for event in events {
+            match event {
+                SearchEvent::Close => self.close_search(),
+                SearchEvent::Open(hits) => self.open_hits(&hits, out),
+                SearchEvent::Reveal(path) => self.reveal(path),
+                SearchEvent::CopyPaths(paths) => {
+                    let lines: Vec<String> = paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    self.copy_text = Some(lines.join("\n"));
+                }
+            }
+        }
+    }
+
+    /// Opens hits: one folder is entered here, several open in tabs, files with their program.
+    fn open_hits(&mut self, hits: &[tablion_core::search::Hit], out: &mut Vec<PaneEvent>) {
+        let folders = hits.iter().filter(|h| h.is_dir).count();
+        for hit in hits {
+            if !hit.is_dir {
+                out.push(PaneEvent::Open(hit.path.clone()));
+            } else if folders == 1 {
+                self.go(hit.path.clone());
+            } else {
+                out.push(PaneEvent::NewTab(hit.path.clone()));
+            }
+        }
+    }
+
+    /// Shows a hit in the folder it lies in, selected.
+    fn reveal(&mut self, path: PathBuf) {
+        let Some(parent) = path.parent().map(Path::to_owned) else {
+            return;
+        };
+        self.go(parent);
+        // A pinned tab opened the folder in a new tab and stays as it is.
+        if !self.pinned {
+            self.table.reset(Some(path.clone()));
+            self.grid.reset(Some(path));
+        }
+    }
+
+    /// `file.open` and `file.copyPath` for the selected hits; everything else of the files
+    /// does nothing while the hits are shown.
+    fn search_command(&mut self, command: &str) {
+        let Some(search) = &self.search else {
+            return;
+        };
+        let hits = search.selected_hits();
+        match command {
+            "file.open" => {
+                let mut events = Vec::new();
+                self.open_hits(&hits, &mut events);
+                self.events.append(&mut events);
+            }
+            "file.copyPath" if !hits.is_empty() => {
+                let lines: Vec<String> = hits
+                    .iter()
+                    .map(|h| h.path.to_string_lossy().into_owned())
+                    .collect();
+                self.copy_text = Some(lines.join("\n"));
+            }
+            _ => {}
+        }
     }
 
     /// Opens the context menu and asks for the programs that open the selected files.
@@ -1342,5 +1517,101 @@ mod tests {
         assert_eq!(pane.menu_apps_for_test(), None);
         pane.set_open_with(&[PathBuf::from("/x")], apps.clone());
         assert_eq!(pane.menu_apps_for_test(), Some(apps));
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test fixture: it removes only the folder of its own in the temp folder"
+    )]
+    fn remove_fixture(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test fixture: it writes only into a folder of its own in the temp folder"
+    )]
+    fn search_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tablion-pane-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("sub/deeper")).unwrap();
+        std::fs::write(d.join("note-1.txt"), b"x").unwrap();
+        std::fs::write(d.join("sub/deeper/note-2.txt"), b"x").unwrap();
+        std::fs::write(d.join("sub/other.txt"), b"x").unwrap();
+        d
+    }
+
+    #[test]
+    fn the_search_finds_below_the_folder_and_the_file_commands_stay_away_from_the_hits() {
+        let root = search_dir("find");
+        let mut pane = Pane::new(root.clone(), Arc::new(|| {}));
+        let hits = pane.search_for_test("note");
+        assert_eq!(hits.len(), 2);
+        assert!(pane.searching());
+        // Nothing of the folder behind the hits can be changed (R5) ...
+        assert!(pane.targets().is_empty());
+        assert!(!pane.focused());
+        for command in ["file.trash", "file.delete", "file.rename", "file.newFolder"] {
+            assert_eq!(pane.enabled(command), Some(false), "{command}");
+            assert!(pane.run(command));
+        }
+        assert!(pane.take_events().is_empty());
+        // ... but the hits can be opened and their paths copied.
+        assert_eq!(pane.enabled("file.open"), Some(false));
+        pane.select_hit_for_test(&root.join("sub/deeper/note-2.txt"));
+        assert_eq!(pane.enabled("file.open"), Some(true));
+        assert!(pane.run("file.open"));
+        assert_eq!(
+            pane.take_events(),
+            [PaneEvent::Open(root.join("sub/deeper/note-2.txt"))]
+        );
+        pane.close_search();
+        assert!(!pane.searching());
+        assert_eq!(pane.enabled("file.newFolder"), Some(true));
+        remove_fixture(&root);
+    }
+
+    #[test]
+    fn opening_a_folder_hit_enters_it_and_ends_the_search() {
+        let root = search_dir("enter");
+        let mut pane = Pane::new(root.clone(), Arc::new(|| {}));
+        let hits = pane.search_for_test("deeper");
+        assert_eq!(hits.len(), 1);
+        pane.select_hit_for_test(&root.join("sub/deeper"));
+        assert!(pane.run("file.open"));
+        assert_eq!(pane.folder(), root.join("sub/deeper"));
+        assert!(!pane.searching());
+        remove_fixture(&root);
+    }
+
+    #[test]
+    fn going_elsewhere_ends_the_search_and_the_trash_has_none() {
+        let root = search_dir("leave");
+        let mut pane = Pane::new(root.clone(), Arc::new(|| {}));
+        pane.search_for_test("note");
+        pane.up();
+        assert!(!pane.searching());
+        pane.go(kit_fs::trash::location());
+        pane.run("nav.search");
+        assert!(!pane.searching());
+        assert_eq!(pane.enabled("nav.search"), Some(false));
+        remove_fixture(&root);
+    }
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test fixture: it writes only into a folder of its own in the temp folder"
+    )]
+    #[test]
+    fn hidden_folders_are_searched_only_when_hidden_files_are_shown() {
+        let root = search_dir("hidden");
+        std::fs::create_dir_all(root.join(".cache")).unwrap();
+        std::fs::write(root.join(".cache/note-3.txt"), b"x").unwrap();
+        let mut pane = Pane::new(root.clone(), Arc::new(|| {}));
+        assert_eq!(pane.search_for_test("note").len(), 2);
+        pane.close_search();
+        pane.toggle_hidden();
+        assert_eq!(pane.search_for_test("note").len(), 3);
+        remove_fixture(&root);
     }
 }

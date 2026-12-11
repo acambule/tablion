@@ -1161,3 +1161,37 @@ fn the_default_file_manager_command_is_in_the_file_menu_and_usable() {
         .any(|i| matches!(i, kit_app::menu::MenuItem::Command("app.defaultManager")));
     assert!(in_file_menu);
 }
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+#[test]
+fn the_search_command_shows_the_hits_and_keeps_the_files_safe() {
+    let dir = Temp::new("search");
+    std::fs::write(dir.0.join("sub/a-deep.txt"), "x").expect("file");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    assert!(app.application_mut().enabled_for_test("nav.search"));
+    app.execute("nav.search", &ctx);
+    testing::frame(&mut app, &ctx);
+    // `a.txt` and `a-deep.txt` fit; the hidden file does not carry an `a`.
+    assert_eq!(desk(&mut app).search_for_test("a"), 2);
+    for _ in 0..3 {
+        testing::frame(&mut app, &ctx);
+    }
+    // The hits are shown: what the list holds cannot be deleted from here.
+    assert!(!app.application_mut().enabled_for_test("file.trash"));
+    assert!(!app.application_mut().enabled_for_test("file.delete"));
+    assert!(dir.0.join("a.txt").exists());
+    // Another place ends the search.
+    app.execute("nav.up", &ctx);
+    testing::frame(&mut app, &ctx);
+    assert!(app.application_mut().enabled_for_test("file.newFolder"));
+}

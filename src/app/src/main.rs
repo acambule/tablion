@@ -9,6 +9,7 @@ mod openwith;
 mod pane;
 mod places;
 mod places_icons;
+mod search;
 #[cfg(test)]
 mod tests;
 
