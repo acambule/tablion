@@ -24,6 +24,13 @@ pub enum FileAction {
         target: Target,
         new_name: String,
     },
+    /// The permission bits (`0o777`) of one entry.
+    SetMode {
+        target: Target,
+        mode: u32,
+    },
+    /// Many entries at once, each with its new name: all or none.
+    RenameMany(Vec<(Target, String)>),
     /// Into the trash.
     Trash(Vec<Target>),
     /// For good.
@@ -79,6 +86,8 @@ impl FileAction {
     pub fn label_key(&self) -> &'static str {
         match self {
             Self::Rename { .. } => "job.rename",
+            Self::RenameMany(_) => "job.rename_many",
+            Self::SetMode { .. } => "job.set_mode",
             Self::Trash(_) => "job.trash",
             Self::Delete(_) => "job.delete",
             Self::Duplicate { .. } => "job.duplicate",

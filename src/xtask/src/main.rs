@@ -7,10 +7,14 @@
 //! * `kit status|add|update` compares the crates in `kit/` with a central crate library and
 //!   copies from it (see `library.rs`).
 //!
+//! * `licenses` collects the license texts of everything the program contains into
+//!   `packaging/THIRD-PARTY-LICENSES.txt` (see `licenses.rs`).
+//!
 //! Only the application gets a name. The crates in `kit/` are copied as they are, so that they
 //! can later be compared with newer versions.
 
 mod library;
+mod licenses;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,7 +25,8 @@ const USAGE: &str = "usage:
   cargo xtask kit status [--library <folder>]
   cargo xtask kit add <crate>... [--library <folder>]
   cargo xtask kit update [<crate>...] [--force] [--library <folder>]
-  cargo xtask kit remove <crate>... [--force]";
+  cargo xtask kit remove <crate>... [--force]
+  cargo xtask licenses";
 
 /// What is never copied into a new project.
 const SKIP: &[&str] = &["dist", "target", ".git", library::PLACE];
@@ -80,6 +85,7 @@ fn run(root: &Path, args: &[String]) -> Result<String, String> {
             ))
         }
         Some("kit") => library::run(root, &args[1..]),
+        Some("licenses") => licenses::run(root, &args[1..]),
         _ => Err(USAGE.to_owned()),
     }
 }

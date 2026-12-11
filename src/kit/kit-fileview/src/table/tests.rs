@@ -511,6 +511,25 @@ fn the_secondary_button_selects_what_is_under_it_and_asks_for_a_menu() {
     assert!(h.seen.contains(&TableEvent::Context(below)));
 }
 
+#[test]
+fn the_middle_button_asks_to_open_a_folder_in_a_new_tab_and_nothing_else() {
+    let mut h = Harness::new(&["f"], &["d"]);
+    // The folders come first.
+    let on_folder = h.row_pos(0, 40.0);
+    h.press_with(on_folder, Modifiers::NONE, PointerButton::Middle);
+    let opened = h
+        .seen
+        .iter()
+        .any(|e| matches!(e, TableEvent::OpenInTab(p) if p.ends_with("d")));
+    assert!(opened, "{:?}", h.seen);
+    assert!(h.selected().is_empty(), "the selection stays as it was");
+    // A file has no tab to open in.
+    h.seen.clear();
+    let on_file = h.row_pos(1, 40.0);
+    h.press_with(on_file, Modifiers::NONE, PointerButton::Middle);
+    assert!(!h.seen.iter().any(|e| matches!(e, TableEvent::OpenInTab(_))));
+}
+
 /// Presses on a row, moves to another and lets go there (or just before: `release` false).
 fn drag_row(h: &mut Harness, from: usize, to: usize, mods: Modifiers, release: bool) {
     let a = h.row_pos(from, 40.0);

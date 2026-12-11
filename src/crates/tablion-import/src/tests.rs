@@ -132,3 +132,44 @@ fn a_group_without_tabs_is_not_imported() {
         (0, 0)
     );
 }
+
+#[test]
+fn a_bundle_of_this_version_is_read_as_the_groups_it_holds() {
+    let mut groups = fresh("Main", "/home/u".into());
+    let other = groups.add_group("Work", "");
+    let _ = groups.open_tab(
+        Place {
+            group: other,
+            slot: Slot(0),
+            index: 0,
+        },
+        TabState::new("/w".into()),
+    );
+    let text = tablion_core::bundle::write(&groups, 0);
+    let i = read(&text).unwrap();
+    assert_eq!(i.groups.len(), 2);
+    assert_eq!(i.groups[1].name.as_deref(), Some("Work"));
+    assert_eq!(
+        i.groups[1].panes[0].tabs[0].state.folder,
+        std::path::PathBuf::from("/w")
+    );
+    assert!(i.groups.iter().all(|g| g.default_selected));
+    assert_eq!(i.active, Some(1), "the group that was shown");
+    // A newer bundle is refused with a reason, not taken for a session of the old version.
+    let newer = text.replace("\"bundle_version\": 1", "\"bundle_version\": 7");
+    assert!(matches!(read(&newer), Err(ImportError::Bundle(_))));
+}
+
+#[test]
+fn an_exported_bundle_of_the_old_version_is_read_like_its_session() {
+    let bundle = json!({
+        "format": "tablion-session-bundle", "bundle_version": 1,
+        "created_at": "2026-01-01T00:00:00",
+        "session": serde_json::from_str::<Value>(&session()).unwrap(),
+        "navigator": null
+    })
+    .to_string();
+    assert_eq!(read(&bundle).unwrap(), read(&session()).unwrap());
+    let empty = json!({"format": "tablion-session-bundle", "session": null}).to_string();
+    assert_eq!(read(&empty), Err(ImportError::NotASession));
+}

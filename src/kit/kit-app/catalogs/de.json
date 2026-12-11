@@ -18,6 +18,8 @@
   "status.bottom": "Panel",
   "status.bottom_tip": "Unteren Bereich ein- oder ausblenden",
   "status.language_tip": "Sprache wechseln",
+  "status.settings_reset": "Einstellungen auf Standard zurückgesetzt",
+  "status.settings_reset_failed": "Einstellungen wurden nicht zurückgesetzt: {reason}",
   "status.language_changed": "Sprache: {name}",
   "status.theme_changed": "Farbschema: {name}",
   "status.keys_pending": "{keys} gedrückt, warte auf die zweite Taste",

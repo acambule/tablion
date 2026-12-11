@@ -2,6 +2,7 @@
 //! so everything here runs on a background task; the pane only gets the finished list.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,8 @@ type Cached = Option<(Instant, Arc<Catalog>)>;
 #[derive(Clone, Default)]
 pub struct OpenWith {
     cache: Arc<Mutex<Cached>>,
+    /// Whether programs that ask not to be shown in menus are offered too (a setting).
+    with_hidden: Arc<AtomicBool>,
 }
 
 impl OpenWith {
@@ -35,7 +38,15 @@ impl OpenWith {
             Instant::now() + Duration::from_secs(3600),
             Arc::new(catalog),
         ))));
-        Self { cache }
+        Self {
+            cache,
+            with_hidden: Arc::default(),
+        }
+    }
+
+    /// Whether the programs that ask not to be shown in menus are offered too.
+    pub fn set_with_hidden(&self, on: bool) {
+        self.with_hidden.store(on, Ordering::Relaxed);
     }
 
     fn catalog(&self) -> Arc<Catalog> {
@@ -55,13 +66,36 @@ impl OpenWith {
         let catalog = self.catalog();
         let mime = catalog.mime_of(path);
         catalog
-            .apps_for(&mime)
+            .apps_for_with(&mime, self.with_hidden.load(Ordering::Relaxed))
             .into_iter()
             .map(|a| AppChoice {
                 id: a.id.clone(),
                 name: a.name.clone(),
             })
             .collect()
+    }
+
+    /// The type of the entry and the programs for it, the one that opens it now first.
+    pub fn info(&self, path: &Path) -> (String, Vec<AppChoice>) {
+        let catalog = self.catalog();
+        let mime = catalog.mime_of(path);
+        let apps = catalog
+            .apps_for_with(&mime, self.with_hidden.load(Ordering::Relaxed))
+            .into_iter()
+            .map(|a| AppChoice {
+                id: a.id.clone(),
+                name: a.name.clone(),
+            })
+            .collect();
+        (mime, apps)
+    }
+
+    /// Makes the program the default for the type. The next look reads the files again.
+    pub fn set_default(&self, mime: &str, id: &str) -> Result<(), String> {
+        kit_xdg::set_default(&Dirs::from_env(), mime, id)
+            .map_err(|e| format!("mimeapps.list: {e}"))?;
+        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(())
     }
 
     /// Makes Tablion the program for folders: its desktop entry is put in the data folder of
@@ -109,6 +143,25 @@ mod tests {
 
     pub fn with_programs(apps: Vec<App>) -> OpenWith {
         OpenWith::with_catalog(Catalog::from_parts(apps, "", Database::default()))
+    }
+
+    #[test]
+    fn programs_that_ask_not_to_be_shown_are_offered_only_when_the_setting_says_so() {
+        let quiet = App::parse(
+            "q.desktop",
+            Path::new("/q.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Quiet\nExec=q %f\nNoDisplay=true\nMimeType=text/plain;\n",
+            &[],
+        )
+        .expect("a valid entry");
+        let open_with = with_programs(vec![text_program("a.desktop", "a %f"), quiet]);
+        let by_type = |o: &OpenWith| {
+            let on = o.with_hidden.load(Ordering::Relaxed);
+            o.catalog().apps_for_with("text/plain", on).len()
+        };
+        assert_eq!(by_type(&open_with), 1);
+        open_with.set_with_hidden(true);
+        assert_eq!(by_type(&open_with), 2);
     }
 
     #[test]

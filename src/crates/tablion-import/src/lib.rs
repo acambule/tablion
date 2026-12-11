@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 
+pub mod setup;
+
 use kit_workspaces::{Place, Slot, Split};
 use serde_json::Value;
 use tablion_core::{Groups, TabState};
@@ -17,13 +19,16 @@ pub enum ImportError {
     NotJson(String),
     /// Not a session of the old version, or one of a version this does not know.
     NotASession,
+    /// A bundle of this version that cannot be used (a newer one, or damaged).
+    Bundle(String),
 }
 
 impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotJson(e) => write!(f, "not JSON: {e}"),
-            Self::NotASession => f.write_str("not a session of Tablion 1"),
+            Self::NotASession => f.write_str("not a session of Tablion"),
+            Self::Bundle(e) => f.write_str(e),
         }
     }
 }
@@ -164,9 +169,66 @@ fn group(v: &Value, is_default: bool, skipped: &mut usize) -> ImportedGroup {
     }
 }
 
-/// Reads the text of a `session.json` of the old version.
+/// Reads a session file: a bundle of this version (`tablion-session`), an exported bundle of
+/// the old version (`tablion-session-bundle`, its session inside) or the `session.json` of the
+/// old version itself.
 pub fn read(json: &str) -> Result<Imported, ImportError> {
+    match tablion_core::bundle::read(json) {
+        Ok(Some(groups)) => return Ok(from_groups(&groups)),
+        Ok(None) => {}
+        Err(tablion_core::bundle::BundleError::NotJson(e)) => return Err(ImportError::NotJson(e)),
+        Err(e) => return Err(ImportError::Bundle(e.to_string())),
+    }
     let v: Value = serde_json::from_str(json).map_err(|e| ImportError::NotJson(e.to_string()))?;
+    // The old bundle wraps the session; a session without the wrapper is read as it is.
+    if v.get("format").and_then(Value::as_str) == Some("tablion-session-bundle") {
+        return match v.get("session") {
+            Some(session) if session.is_object() => read_legacy(session),
+            _ => Err(ImportError::NotASession),
+        };
+    }
+    read_legacy(&v)
+}
+
+/// The groups of this version as something that can be chosen from and put in.
+fn from_groups(groups: &Groups) -> Imported {
+    let imported: Vec<ImportedGroup> = groups
+        .groups()
+        .iter()
+        .map(|g| ImportedGroup {
+            name: Some(g.name.clone()).filter(|n| !n.is_empty()),
+            split: g.split,
+            panes: g
+                .panes
+                .iter()
+                .map(|p| ImportedPane {
+                    tabs: p
+                        .tabs
+                        .iter()
+                        .map(|t| ImportedTab {
+                            state: t.data.clone(),
+                            pinned: t.pinned,
+                        })
+                        .collect(),
+                    active: p.active.and_then(|a| p.index_of(a)).unwrap_or(0),
+                })
+                .collect(),
+            default_selected: true,
+        })
+        .collect();
+    let active = groups
+        .groups()
+        .iter()
+        .position(|g| g.id == groups.active_id());
+    Imported {
+        groups: imported,
+        active,
+        skipped: 0,
+    }
+}
+
+/// Reads the session of the old version (`session.json`, `version: 1`).
+fn read_legacy(v: &Value) -> Result<Imported, ImportError> {
     if v.get("version").and_then(Value::as_u64) != Some(1) {
         return Err(ImportError::NotASession);
     }
@@ -299,5 +361,7 @@ pub fn apply(
     (picked.len(), tabs)
 }
 
+#[cfg(test)]
+mod setup_tests;
 #[cfg(test)]
 mod tests;

@@ -261,6 +261,167 @@ fn create_checks_names_but_allows_odd_ones() {
     assert!(t.0.join(odd.as_os_str()).exists());
 }
 
+fn many(items: &[(&Path, &str)]) -> Operation {
+    Operation::RenameMany {
+        items: items
+            .iter()
+            .map(|(path, to)| RenameItem {
+                source: Operand::new(path),
+                new_name: (*to).into(),
+            })
+            .collect(),
+    }
+}
+
+fn mode_of(p: &Path) -> u32 {
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+}
+
+#[test]
+fn set_mode_changes_the_permission_bits_of_one_entry_only() {
+    let t = T::new();
+    let f = t.write("f", "x");
+    let d = t.dir("d");
+    let set = |op: Operand, mode: u32| {
+        do_run(
+            Operation::SetMode { target: op, mode },
+            SKIP,
+            ErrorPolicy::Skip,
+        )
+    };
+    let r = set(Operand::new(&f), 0o640);
+    assert_eq!(r.outcome, Outcome::Completed);
+    assert_eq!(mode_of(&f), 0o640);
+    // A folder: only itself, not what is in it.
+    t.write("d/inner", "i");
+    let inner_before = mode_of(&t.p("d/inner"));
+    set(Operand::new(&d), 0o750);
+    assert_eq!(mode_of(&d), 0o750);
+    assert_eq!(mode_of(&t.p("d/inner")), inner_before);
+    // The bits above the permissions stay (sticky here), and bits above 0o777 in the request
+    // are not taken.
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o1755)).unwrap();
+    set(Operand::new(&d), 0o4700);
+    assert_eq!(mode_of(&d), 0o1700);
+}
+
+#[test]
+fn set_mode_checks_what_was_chosen_and_never_follows_a_link() {
+    let t = T::new();
+    let f = t.write("f", "x");
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = t.p("link");
+    symlink(&f, &link).unwrap();
+    let set = |op: Operand, mode: u32| {
+        do_run(
+            Operation::SetMode { target: op, mode },
+            SKIP,
+            ErrorPolicy::Skip,
+        )
+    };
+    let r = set(Operand::new(&link), 0o777);
+    assert_eq!(r.failures[0].kind, ErrorKind::Unsupported);
+    assert_eq!(mode_of(&f), 0o600);
+    // Another object than the one that was chosen (rule R5).
+    let wrong = Identity { dev: 1, ino: 1 };
+    let r = set(Operand::expecting(&f, wrong), 0o777);
+    assert_eq!(r.failures[0].kind, ErrorKind::Changed);
+    assert_eq!(mode_of(&f), 0o600);
+    // The right one.
+    let meta = std::fs::metadata(&f).unwrap();
+    let ident = Identity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    };
+    let r = set(Operand::expecting(&f, ident), 0o644);
+    assert_eq!(r.outcome, Outcome::Completed);
+    assert_eq!(mode_of(&f), 0o644);
+    let r = set(Operand::new(t.p("nothing")), 0o644);
+    assert_eq!(r.failures[0].kind, ErrorKind::NotFound);
+}
+
+#[test]
+fn rename_many_renames_all_and_may_swap_names() {
+    let t = T::new();
+    let (a, b, c) = (t.write("a", "A"), t.write("b", "B"), t.write("c", "C"));
+    // A swap and a chain: a -> b, b -> a, c -> d.
+    let r = do_run(
+        many(&[(&a, "b"), (&b, "a"), (&c, "d")]),
+        SKIP,
+        ErrorPolicy::Abort,
+    );
+    assert_eq!(r.outcome, Outcome::Completed);
+    assert_eq!(r.items.len(), 3);
+    assert_eq!(
+        (t.read("a"), t.read("b"), t.read("d")),
+        ("B".into(), "A".into(), "C".into())
+    );
+    assert!(
+        !t.names(".")
+            .iter()
+            .any(|n| n.starts_with(".tablion-rename-"))
+    );
+    // A name that another entry of the job frees: a -> x, then d -> a.
+    let (a, d) = (t.p("a"), t.p("d"));
+    let r = do_run(many(&[(&d, "a2"), (&a, "d")]), SKIP, ErrorPolicy::Abort);
+    assert_eq!(r.outcome, Outcome::Completed);
+    assert_eq!((t.read("a2"), t.read("d")), ("C".into(), "B".into()));
+    // Nothing to change is no error.
+    let r = do_run(many(&[(&t.p("b"), "b")]), SKIP, ErrorPolicy::Abort);
+    assert_eq!(r.outcome, Outcome::Completed);
+}
+
+#[test]
+fn rename_many_undoes_everything_when_one_step_fails() {
+    let t = T::new();
+    let (a, b) = (t.write("a", "A"), t.write("b", "B"));
+    t.write("taken", "T");
+    // The second target belongs to someone outside of the job: it is never replaced, and the
+    // first rename is taken back.
+    let r = do_run(many(&[(&a, "a2"), (&b, "taken")]), SKIP, ErrorPolicy::Abort);
+    assert_ne!(r.outcome, Outcome::Completed);
+    assert_eq!(r.failures[0].kind, ErrorKind::Exists);
+    assert!(r.items.iter().all(|i| i.status == ItemStatus::Failed));
+    assert_eq!(
+        (t.read("a"), t.read("b"), t.read("taken")),
+        ("A".into(), "B".into(), "T".into())
+    );
+    assert!(!t.p("a2").exists());
+    // The same with the way over temporary names (a swap next to the failing one).
+    let r = do_run(
+        many(&[(&a, "b"), (&b, "a"), (&t.p("taken"), "a")]),
+        SKIP,
+        ErrorPolicy::Abort,
+    );
+    assert_ne!(r.outcome, Outcome::Completed);
+    assert_eq!(
+        (t.read("a"), t.read("b"), t.read("taken")),
+        ("A".into(), "B".into(), "T".into())
+    );
+    assert!(
+        !t.names(".")
+            .iter()
+            .any(|n| n.starts_with(".tablion-rename-"))
+    );
+    // An entry that is not the one that was chosen stops the job before anything changes.
+    let wrong = Identity { dev: 1, ino: 1 };
+    let op = Operation::RenameMany {
+        items: vec![
+            RenameItem {
+                source: Operand::new(&a),
+                new_name: "a3".into(),
+            },
+            RenameItem {
+                source: Operand::expecting(&b, wrong),
+                new_name: "b3".into(),
+            },
+        ],
+    };
+    let r = do_run(op, SKIP, ErrorPolicy::Abort);
+    assert_eq!(r.failures[0].kind, ErrorKind::Changed);
+    assert_eq!((t.read("a"), t.read("b")), ("A".into(), "B".into()));
+}
+
 #[test]
 fn rename_never_replaces_and_checks_what_was_chosen() {
     let t = T::new();

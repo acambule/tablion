@@ -19,8 +19,10 @@ use kit_workspaces_view::{Event, GroupAction, TabAction, ViewColors, ViewHost, W
 use tablion_core::{Groups, Loaded, Notice, SaveClock, Store, TabState, folder_title};
 use tablion_import::{Imported, Mode};
 
+use crate::batch::{Answer, BatchDialog};
 use crate::fileops::{ClipAction, FileAction};
 use crate::pane::{Pane, PaneEvent, Summary};
+use crate::properties::{Answer as PropsAnswer, Change, PropertiesDialog};
 
 /// How many closed tabs can be brought back.
 const REOPEN_LIMIT: usize = 20;
@@ -45,6 +47,10 @@ pub enum Effect {
     Command(String),
     /// Read the session of the old version in the background and report it back.
     ReadLegacy(PathBuf),
+    /// Read an entry for the dialog "Properties" in the background and report it back.
+    ReadProperties(PathBuf),
+    /// Make this program the default for the type.
+    SetDefaultApp { mime: String, id: String },
     /// Tell the user.
     Message(String),
     /// A change of files the user asked for; the engine does it.
@@ -57,6 +63,14 @@ pub enum Effect {
     DragOut(kit_dnd::Payload),
     /// Find the programs that open these files and report them back (`Desk::set_open_with`).
     OpenWithList(Vec<PathBuf>),
+    /// Let the user choose a file for the session (import) or a name to write it to (export),
+    /// starting at `start`.
+    ChooseFile {
+        purpose: FilePurpose,
+        start: PathBuf,
+    },
+    /// Open this file in the editor of the user.
+    Edit(PathBuf),
     /// Open these files with the program of this desktop file ID.
     OpenWith { app: String, paths: Vec<PathBuf> },
     /// Write the saved state in the background.
@@ -74,6 +88,8 @@ enum Dialog {
         group: WorkspaceId,
     },
     Import(ImportDialog),
+    Batch(Box<BatchDialog>),
+    Properties(Box<PropertiesDialog>),
 }
 
 /// What the import of the old session shows and what the user chose.
@@ -92,6 +108,13 @@ enum ImportState {
     Failed(String),
 }
 
+/// What a file chosen by the user is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilePurpose {
+    ImportSession,
+    ExportSession,
+}
+
 /// Where the Python version kept its session: `$XDG_STATE_HOME/Tablion/Tablion/session.json`.
 fn legacy_session_path() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
@@ -102,10 +125,18 @@ fn legacy_session_path() -> PathBuf {
     base.join("Tablion").join("Tablion").join("session.json")
 }
 
+/// Seconds since 1970.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 pub struct Desk {
     groups: Groups,
     live: HashMap<TabId, Pane>,
     view: WorkspacesView,
+    options: crate::settings::Options,
     closed: Vec<Closed<TabState>>,
     clock: SaveClock,
     store: Option<Store>,
@@ -175,6 +206,13 @@ impl ViewHost<TabState> for Host<'_> {
 
 impl Desk {
     /// The desk for what was loaded (or a first start without a store, in tests).
+    /// What the settings say; drawn and used from the next frame on.
+    pub fn set_options(&mut self, options: &crate::settings::Options) {
+        self.view.tab_close_always = options.file_tab_close;
+        self.view.group_close = options.group_close;
+        self.options = options.clone();
+    }
+
     pub fn new(loaded: Option<Loaded>, store: Option<Store>, home: PathBuf, wake: Wake) -> Self {
         let (groups, notice, may_save) = match loaded {
             Some(l) => (l.groups, l.notice, l.may_save),
@@ -199,6 +237,7 @@ impl Desk {
             groups,
             live: HashMap::new(),
             view: WorkspacesView::default(),
+            options: crate::settings::Options::default(),
             closed: Vec::new(),
             clock: SaveClock::default(),
             store,
@@ -439,9 +478,8 @@ impl Desk {
     }
 
     /// The state to save, as text for a background task; `None` if there is nothing to write.
-    fn write_now(&mut self) -> Option<Effect> {
-        self.clock.saved();
-        let store = self.store.clone().filter(|_| self.may_save)?;
+    /// What the shown panes know of their tabs goes back into the groups.
+    fn keep_live_states(&mut self) {
         let ids: Vec<TabId> = self.live.keys().copied().collect();
         for id in ids {
             if let Some(pane) = self.live.remove(&id) {
@@ -449,6 +487,12 @@ impl Desk {
                 self.live.insert(id, pane);
             }
         }
+    }
+
+    fn write_now(&mut self) -> Option<Effect> {
+        self.clock.saved();
+        let store = self.store.clone().filter(|_| self.may_save)?;
+        self.keep_live_states();
         let json = self.groups.to_json();
         if json == self.saved {
             return None;
@@ -468,11 +512,31 @@ impl Desk {
         match report {
             PaneEvent::Open(path) => effects.push(Effect::Open(path)),
             PaneEvent::Command(command) => effects.push(Effect::Command(command.to_owned())),
-            PaneEvent::NewTab(path) => self.open_next_to(tab, path),
+            PaneEvent::NewTab(path) => self.open_next_to(tab, path, true),
+            PaneEvent::NewTabByMiddleClick(path) => {
+                let show = self.options.middle_click_foreground;
+                self.open_next_to(tab, path, show);
+            }
             PaneEvent::File(action) => effects.push(Effect::File(action)),
             PaneEvent::Clip(action) => effects.push(Effect::Clip(action)),
             PaneEvent::OpenWithList(paths) => effects.push(Effect::OpenWithList(paths)),
+            PaneEvent::Edit(path) => effects.push(Effect::Edit(path)),
             PaneEvent::OpenWith { app, paths } => effects.push(Effect::OpenWith { app, paths }),
+            PaneEvent::Properties { path, read_only } => {
+                effects.push(Effect::ReadProperties(path.clone()));
+                self.dialog = Some(Dialog::Properties(Box::new(PropertiesDialog::new(
+                    path, read_only,
+                ))));
+            }
+            PaneEvent::BatchRename {
+                folder,
+                targets,
+                existing,
+            } => {
+                self.dialog = Some(Dialog::Batch(Box::new(BatchDialog::new(
+                    folder, targets, existing,
+                ))))
+            }
         }
     }
 
@@ -524,6 +588,15 @@ impl Desk {
     }
 
     #[cfg(test)]
+    /// Acts as if a folder was clicked with the middle button in the shown tab.
+    pub fn middle_click_for_test(&mut self, folder: PathBuf) {
+        if let Some(tab) = self.groups.focused_tab().map(|t| t.id) {
+            let mut effects = Vec::new();
+            self.report(tab, PaneEvent::NewTabByMiddleClick(folder), &mut effects);
+        }
+    }
+
+    #[cfg(test)]
     pub fn select_for_test(&mut self, names: &[&str]) {
         if let Some((_, pane)) = self.focused_mut() {
             pane.select_for_test(names);
@@ -560,7 +633,9 @@ impl Desk {
     }
 
     /// Opens a tab behind another, in a folder, with the look of the other.
-    fn open_next_to(&mut self, tab: TabId, folder: PathBuf) {
+    /// A tab for `folder` next to `tab`; `show`: it becomes the shown tab, else the shown one
+    /// stays.
+    fn open_next_to(&mut self, tab: TabId, folder: PathBuf, show: bool) {
         let Some((group, slot)) = self.groups.find(tab) else {
             return;
         };
@@ -574,7 +649,12 @@ impl Desk {
             .and_then(|p| p.index_of(tab))
             .map_or(0, |i| i + 1);
         if let Ok(id) = self.groups.open_tab(Place { group, slot, index }, data) {
-            self.activated(id);
+            if show {
+                self.activated(id);
+            } else {
+                // The new tab was made the shown one: the one we came from takes its place back.
+                let _ = self.groups.activate_tab(tab);
+            }
         }
     }
 
@@ -609,7 +689,7 @@ impl Desk {
             Event::ActivateGroup(id) => {
                 let _ = self.groups.activate_group(id);
             }
-            Event::NewGroup => self.new_group(false),
+            Event::NewGroup => self.new_group(self.options.copy_group_tabs),
             Event::Group(id, action) => self.group_action(id, action),
             Event::MoveGroup { group, index } => {
                 let _ = self.groups.move_group(group, index);
@@ -885,7 +965,9 @@ impl Desk {
                 self.groups.groups().first().map(|g| g.id) == Some(self.groups.active_id())
                     && self.groups.tab_count() > 0
             }
-            "group.new" | "group.copy" | "group.rename" | "session.import" => true,
+            "group.new" | "group.copy" | "group.rename" | "session.import" | "session.export" => {
+                true
+            }
             "group.close" => self.groups.groups().len() > 1,
             "split.one" | "split.two" | "split.four" | "split.toggle" => true,
             "pane.next" => group.is_some_and(|g| g.split != Split::One),
@@ -946,7 +1028,7 @@ impl Desk {
             "app.previousTab" => self.cycle_tab(-1),
             "app.closeAllTabs" => {}
             "group.group" => self.group_the_tabs(),
-            "group.new" => self.new_group(false),
+            "group.new" => self.new_group(self.options.copy_group_tabs),
             "group.copy" => self.new_group(true),
             "group.rename" => self.group_action(active, GroupAction::Rename),
             "group.close" => self.group_action(active, GroupAction::Close),
@@ -970,7 +1052,16 @@ impl Desk {
                 }
             }
             "pane.next" => self.next_pane(),
-            "session.import" => self.start_import(legacy_session_path(), effects),
+            "session.import" => effects.push(Effect::ChooseFile {
+                purpose: FilePurpose::ImportSession,
+                start: self.home.clone(),
+            }),
+            "session.export" => effects.push(Effect::ChooseFile {
+                purpose: FilePurpose::ExportSession,
+                start: self
+                    .home
+                    .join(tablion_core::bundle::suggested_name(now_secs())),
+            }),
             _ => return self.run_in_pane(command, effects),
         }
         self.clock.mark(Instant::now());
@@ -1040,7 +1131,112 @@ impl Desk {
 
     // ---- import of the old session ----
 
+    /// The entry of the open dialog "Properties" was read.
+    pub fn properties_loaded(
+        &mut self,
+        path: &std::path::Path,
+        result: Result<crate::properties::Loaded, String>,
+    ) {
+        if let Some(Dialog::Properties(d)) = &mut self.dialog {
+            d.loaded(path, result);
+        }
+    }
+
+    /// The dialog "Properties": the answer hands the changes to the engine and the desktop.
+    fn properties_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        mut dialog: PropertiesDialog,
+        effects: &mut Vec<Effect>,
+    ) -> Option<PropertiesDialog> {
+        if dialog.reload_due() {
+            effects.push(Effect::ReadProperties(dialog.path().to_owned()));
+        }
+        match crate::properties::show(ctx, &mut self.icons, &mut dialog) {
+            PropsAnswer::Pending => Some(dialog),
+            PropsAnswer::Cancel => None,
+            PropsAnswer::Apply { close } => {
+                for change in dialog.changes() {
+                    effects.push(match change {
+                        Change::Mode { target, mode } => {
+                            Effect::File(FileAction::SetMode { target, mode })
+                        }
+                        Change::Default { mime, id } => Effect::SetDefaultApp { mime, id },
+                        Change::Rename { target, new_name } => {
+                            Effect::File(FileAction::Rename { target, new_name })
+                        }
+                    });
+                }
+                if close {
+                    None
+                } else {
+                    dialog.applied();
+                    Some(dialog)
+                }
+            }
+        }
+    }
+
+    /// The dialog of "Rename many": the answer starts one job for all files, or nothing.
+    fn batch_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        mut dialog: BatchDialog,
+        effects: &mut Vec<Effect>,
+    ) -> Option<BatchDialog> {
+        match crate::batch::show(ctx, &mut dialog) {
+            Answer::Pending => Some(dialog),
+            Answer::Cancel => None,
+            Answer::Apply => {
+                if let Some(action) = dialog.action() {
+                    effects.push(Effect::File(action));
+                }
+                None
+            }
+        }
+    }
+
+    /// Waits for the open dialog "Properties" to hold its entry; the changes of `edit` as jobs.
+    #[cfg(test)]
+    pub fn properties_for_test(
+        &mut self,
+        edit: impl FnOnce(&mut PropertiesDialog),
+    ) -> Option<Vec<Change>> {
+        let Some(Dialog::Properties(d)) = &mut self.dialog else {
+            return None;
+        };
+        edit(d);
+        Some(d.changes())
+    }
+
+    /// Sets the rule in the open dialog of "Rename many" and gives the job it would start.
+    #[cfg(test)]
+    pub fn batch_for_test(&mut self, rule: &str, regex: bool) -> Option<Option<FileAction>> {
+        let Some(Dialog::Batch(d)) = &mut self.dialog else {
+            return None;
+        };
+        d.set_rule_for_test(rule, regex);
+        Some(d.action())
+    }
+
     /// Opens the dialog of the import and asks for the file to be read.
+    /// Reads the session file the user chose (or the one of the old version) and asks which
+    /// groups to take.
+    pub fn import_from(&mut self, path: PathBuf, effects: &mut Vec<Effect>) {
+        self.start_import(path, effects);
+    }
+
+    /// The old version's session file, the fallback when no file dialog is installed.
+    pub fn legacy_path() -> PathBuf {
+        legacy_session_path()
+    }
+
+    /// The whole session as the text of a bundle, as the panes show it now.
+    pub fn export_text(&mut self) -> String {
+        self.keep_live_states();
+        tablion_core::bundle::write(&self.groups, now_secs())
+    }
+
     fn start_import(&mut self, path: PathBuf, effects: &mut Vec<Effect>) {
         effects.push(Effect::ReadLegacy(path.clone()));
         self.dialog = Some(Dialog::Import(ImportDialog {
@@ -1322,6 +1518,12 @@ impl Desk {
                     None => Some(Dialog::Import(d)),
                 }
             }
+            Dialog::Properties(d) => self
+                .properties_dialog(ctx, *d, &mut effects)
+                .map(|d| Dialog::Properties(Box::new(d))),
+            Dialog::Batch(d) => self
+                .batch_dialog(ctx, *d, &mut effects)
+                .map(|d| Dialog::Batch(Box::new(d))),
             Dialog::Close { group } => {
                 let Some(g) = self.groups.group(group) else {
                     return effects;

@@ -452,6 +452,8 @@ impl<'a> Runner<'a> {
                 })
             }
             Operation::Rename { source, new_name } => self.rename(source, new_name),
+            Operation::RenameMany { items } => self.rename_many(items),
+            Operation::SetMode { target, mode } => self.set_mode(target, *mode),
             Operation::Copy { sources, dest_dir } => {
                 self.transfer_all(Mode2::Copy, sources, dest_dir)
             }
@@ -520,6 +522,179 @@ impl<'a> Runner<'a> {
             target,
             status,
         });
+        Ok(())
+    }
+
+    fn set_mode(&mut self, target: &Operand, mode: u32) -> Result<(), Stop> {
+        let path = target.path.to_path_buf();
+        self.phase = Phase::Running;
+        self.items_total = 1;
+        self.set_current(&path);
+        let result = self.attempt(|s| s.set_mode_once(target, mode, &path));
+        let status = match result? {
+            Some(()) => {
+                self.items_done = 1;
+                self.done.files += 1;
+                ItemStatus::Done
+            }
+            None => ItemStatus::Failed,
+        };
+        self.items.push(ItemResult {
+            source: RawPath::new(&path),
+            target: None,
+            status,
+        });
+        Ok(())
+    }
+
+    fn set_mode_once(&mut self, target: &Operand, mode: u32, path: &Path) -> Res<()> {
+        let (parent, name) = sys::split(path)?;
+        let dir = sys::open_dir(parent).map_err(at(parent))?;
+        // The entry itself, never what a link points to: an open handle on it is what is
+        // checked and what is changed.
+        let handle = rustix::fs::openat(
+            dir.as_fd(),
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(at(path))?;
+        let meta = sys::fstat(handle.as_fd()).map_err(at(path))?;
+        check_expected(target.expect, &meta, path)?;
+        if meta.kind == EntryKind::Symlink {
+            return Err(E::Op(sys::error(
+                ErrorKind::Unsupported,
+                path,
+                None,
+                "a link has no mode of its own",
+            )));
+        }
+        let wanted = (meta.mode & !0o777) | (mode & 0o777);
+        let bits = Mode::from_bits_truncate(wanted);
+        // `chmod` on the entry of the handle (a path handle cannot be given to `fchmod`).
+        let through = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&handle));
+        match rustix::fs::chmod(through.as_str(), bits) {
+            Ok(()) => {}
+            // No `/proc`: fall back to the name, which is checked right before.
+            Err(Errno::NOENT) => {
+                rustix::fs::chmodat(dir.as_fd(), name, bits, rustix::fs::AtFlags::empty())
+                    .map_err(at(path))?;
+            }
+            Err(e) => return Err(E::Op(sys::from_errno(e, path))),
+        }
+        // Some file systems take the call and ignore it (ntfs-3g without permissions).
+        if sys::fstat(handle.as_fd()).is_ok_and(|after| after.mode & 0o777 != mode & 0o777) {
+            self.warn(path, Warning::Mode);
+        }
+        Ok(())
+    }
+
+    /// Renames all items or none. Where a new name is the current name of another item, every
+    /// item goes through a temporary name first (`.tablion-rename-…`, which the cleanup after a
+    /// crash leaves alone, because the entry behind it is the user's). A failing step renames
+    /// back what was done.
+    fn rename_many(&mut self, items: &[RenameItem]) -> Result<(), Stop> {
+        self.phase = Phase::Running;
+        self.items_total = items.len() as u64;
+        let current = |i: &RenameItem| i.source.path.to_path_buf();
+        let target = |i: &RenameItem| current(i).with_file_name(i.new_name.as_os_str());
+        // A new name that another item still holds needs the way over a temporary name.
+        let clash = items.iter().any(|a| {
+            let to = target(a);
+            to != current(a) && items.iter().any(|b| current(b) == to)
+        });
+        // What was done, as (path now, original path), to be undone in reverse.
+        let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
+        match self.rename_steps(items, clash, &mut done) {
+            Ok(()) => {
+                for item in items {
+                    self.items_done += 1;
+                    self.done.files += 1;
+                    self.items.push(ItemResult {
+                        source: RawPath::new(current(item)),
+                        target: Some(RawPath::new(target(item))),
+                        status: ItemStatus::Done,
+                    });
+                }
+                Ok(())
+            }
+            Err(stop) => {
+                self.undo(done);
+                for item in items {
+                    self.items.push(ItemResult {
+                        source: RawPath::new(current(item)),
+                        target: None,
+                        status: ItemStatus::Failed,
+                    });
+                }
+                Err(stop)
+            }
+        }
+    }
+
+    /// Puts the entries back under their old names. Like the way forward it goes over temporary
+    /// names, because a swap cannot be undone name by name.
+    fn undo(&mut self, done: Vec<(PathBuf, PathBuf)>) {
+        let pid = std::process::id();
+        let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (index, (now, original)) in done.into_iter().enumerate().rev() {
+            let temp = RawPath::new(format!(".tablion-rename-{pid}-undo-{index}"));
+            match self.rename_once(&Operand::new(&now), &temp, &now) {
+                Ok(parked_at) => parked.push((parked_at, original)),
+                Err(E::Op(e)) => self.failures.push(e),
+                Err(E::Stop(_)) => {}
+            }
+        }
+        for (temp, original) in parked {
+            let Some(name) = original.file_name() else {
+                continue;
+            };
+            if let Err(E::Op(e)) =
+                self.rename_once(&Operand::new(&temp), &RawPath::new(name), &temp)
+            {
+                self.failures.push(e);
+            }
+        }
+    }
+
+    fn rename_steps(
+        &mut self,
+        items: &[RenameItem],
+        via_temp: bool,
+        done: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> Result<(), Stop> {
+        let pid = std::process::id();
+        let mut placed: Vec<PathBuf> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let path = item.source.path.to_path_buf();
+            self.set_current(&path);
+            let name = if via_temp {
+                RawPath::new(format!(".tablion-rename-{pid}-{index}"))
+            } else {
+                item.new_name.clone()
+            };
+            // Skipping one entry would leave the batch half done: it ends here instead.
+            let now = self
+                .attempt(|s| s.rename_once(&item.source, &name, &path))?
+                .ok_or(Stop::Abort)?;
+            if now != path {
+                done.push((now.clone(), path));
+            }
+            placed.push(now);
+        }
+        if via_temp {
+            // Every item is out of the way: now to the final names. What is undone from here on
+            // goes back from the final name.
+            for (item, temp) in items.iter().zip(placed) {
+                self.set_current(&temp);
+                let end = self
+                    .attempt(|s| s.rename_once(&Operand::new(&temp), &item.new_name, &temp))?
+                    .ok_or(Stop::Abort)?;
+                if let Some(entry) = done.iter_mut().find(|(now, _)| *now == temp) {
+                    entry.0 = end;
+                }
+            }
+        }
         Ok(())
     }
 

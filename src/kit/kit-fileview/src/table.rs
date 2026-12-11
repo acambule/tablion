@@ -97,6 +97,8 @@ pub enum TableEvent {
     Open(PathBuf),
     /// A folder was entered (double click, Enter): the application shows its content.
     Enter(PathBuf),
+    /// A folder was clicked with the middle button: the application opens it in a new tab.
+    OpenInTab(PathBuf),
     /// The selection changed.
     Selected,
     /// A column header was clicked.
@@ -983,6 +985,12 @@ impl TableState {
                     }
                 }
             }
+        }
+        if response.clicked_by(egui::PointerButton::Middle)
+            && let Some(p) = pointer.filter(|p| inside(*p))
+            && let Some(row) = hit(tree, p).filter(|r| r.is_dir)
+        {
+            events.push(TableEvent::OpenInTab(row.path));
         }
         if response.secondary_clicked()
             && let Some(p) = pointer.filter(|p| inside(*p))

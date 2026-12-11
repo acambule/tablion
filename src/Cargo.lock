@@ -1715,7 +1715,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kit-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "kit-commands",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "kit-fileops"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "kit-fs",
  "rustix 1.1.6",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "kit-fileview"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "kit-app",
  "kit-dnd",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "kit-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kit-session",
  "serde",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "kit-workspaces-view"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kit-app",
  "kit-dnd",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "kit-xdg"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "kurbo"
@@ -2974,6 +2974,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3487,6 +3499,7 @@ dependencies = [
  "kit-session",
  "kit-tools",
  "kit-workspaces",
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -4751,6 +4764,9 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "yoke"

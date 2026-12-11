@@ -18,6 +18,8 @@
   "status.bottom": "Panel",
   "status.bottom_tip": "Show or hide the bottom area",
   "status.language_tip": "Switch the language",
+  "status.settings_reset": "Settings reset to their defaults",
+  "status.settings_reset_failed": "Settings were not reset: {reason}",
   "status.language_changed": "Language: {name}",
   "status.theme_changed": "Color theme: {name}",
   "status.keys_pending": "{keys} was pressed, waiting for the second key",

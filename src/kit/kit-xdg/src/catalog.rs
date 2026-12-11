@@ -153,6 +153,12 @@ impl Catalog {
     /// The programs that open this type, the user's choice first, then the ones the type names
     /// itself, then those of its parent types. No program twice, none that runs in a terminal.
     pub fn apps_for(&self, mime: &str) -> Vec<&App> {
+        self.apps_for_with(mime, false)
+    }
+
+    /// Like [`apps_for`](Self::apps_for); with `with_hidden` the programs that ask not to be
+    /// shown in menus (`NoDisplay=true`) but name the type are in the list too.
+    pub fn apps_for_with(&self, mime: &str, with_hidden: bool) -> Vec<&App> {
         let mut out: Vec<&App> = Vec::new();
         for kind in self.db.lineage(mime) {
             let removed = self.removed.get(&kind);
@@ -173,7 +179,7 @@ impl Catalog {
             );
             let chosen = ids.len();
             for app in &self.apps {
-                if app.mime.iter().any(|m| m == &kind) && !app.hidden {
+                if app.mime.iter().any(|m| m == &kind) && (with_hidden || !app.hidden) {
                     ids.push(app.id.as_str());
                 }
             }

@@ -116,6 +116,25 @@ fn programs_are_listed_with_the_choice_of_the_user_first() {
 }
 
 #[test]
+fn programs_that_ask_not_to_be_shown_are_listed_only_on_request() {
+    let shown = app("a.desktop", "a %f", &["text/plain"]);
+    let mut quiet = app("q.desktop", "q %f", &["text/plain"]);
+    quiet.hidden = true;
+    let data = scratch("quiet");
+    let catalog = Catalog::from_parts(vec![shown, quiet], "", Database::load(&dirs_with(&data)));
+    let ids = |with: bool| -> Vec<String> {
+        catalog
+            .apps_for_with("text/plain", with)
+            .iter()
+            .map(|a| a.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(false), ["a.desktop"]);
+    assert_eq!(ids(true), ["a.desktop", "q.desktop"]);
+    assert_eq!(catalog.apps_for("text/plain").len(), 1);
+}
+
+#[test]
 fn load_reads_entries_from_a_data_directory() {
     let data = scratch("load");
     fs::create_dir_all(data.join("applications/sub")).unwrap();

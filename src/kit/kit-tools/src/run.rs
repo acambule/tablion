@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 /// How much of the error output is kept.
 const STDERR_KEPT: u64 = 4096;
 
+/// How much of the normal output is kept.
+const STDOUT_KEPT: u64 = 65536;
+
 /// How a program ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finished {
@@ -14,6 +17,9 @@ pub struct Finished {
     pub code: Option<i32>,
     /// The start of what it said on its error output.
     pub stderr: String,
+    /// The start of what it printed (a file dialog prints the chosen file), without the
+    /// final line break.
+    pub stdout: String,
 }
 
 impl Finished {
@@ -60,17 +66,26 @@ pub fn find_program(name: &str, path: &OsStr) -> Option<PathBuf> {
 }
 
 /// Starts the command, waits for it and reports how it ended. The program gets no input and its
-/// normal output is dropped. It may run as long as it likes (a window of its own), so call this
+/// normal output is kept up to a limit. It may run as long as it likes (a window of its own), so call this
 /// from a task.
 pub fn run(argv: &[OsString]) -> Result<Finished, RunError> {
     let (program, args) = argv.split_first().ok_or(RunError::Empty)?;
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(RunError::Start)?;
+    // Both outputs are read at once, so that neither fills up and holds the program back.
+    let out = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let _ = (&mut out).take(STDOUT_KEPT).read_to_end(&mut kept);
+            let _ = std::io::copy(&mut out, &mut std::io::sink());
+            kept
+        })
+    });
     let mut kept = Vec::new();
     if let Some(mut err) = child.stderr.take() {
         let _ = (&mut err).take(STDERR_KEPT).read_to_end(&mut kept);
@@ -78,8 +93,12 @@ pub fn run(argv: &[OsString]) -> Result<Finished, RunError> {
         let _ = std::io::copy(&mut err, &mut std::io::sink());
     }
     let status = child.wait().map_err(RunError::Start)?;
+    let printed = out.and_then(|t| t.join().ok()).unwrap_or_default();
     Ok(Finished {
         code: status.code(),
         stderr: String::from_utf8_lossy(&kept).trim().to_owned(),
+        stdout: String::from_utf8_lossy(&printed)
+            .trim_end_matches(['\n', '\r'])
+            .to_owned(),
     })
 }

@@ -10,14 +10,22 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 
 pub use kit_tools::Config;
-use kit_tools::{Chosen, Provider, Registry, Resolution};
-pub use kit_tools::{ConfigStore, Finished, RunError, TemplateError, Value};
+use kit_tools::{Chosen, Registry};
+pub use kit_tools::{
+    ConfigStore, Finished, Origin, Provider, ProviderInfo, Resolution, RunError, TemplateError,
+    Value,
+};
 
 pub const EXTRACT_HERE: &str = "archive.extractHere";
 pub const EXTRACT_TO: &str = "archive.extractTo";
 pub const COMPRESS: &str = "archive.compress";
 pub const COMPRESS_ZIP: &str = "archive.compressZip";
 pub const COMPRESS_TAR_GZ: &str = "archive.compressTarGz";
+
+/// Asks the user for an existing file: the program shows its window and prints the choice.
+pub const DIALOG_OPEN: &str = "dialog.openFile";
+/// Asks the user for the name of a file to write.
+pub const DIALOG_SAVE: &str = "dialog.saveFile";
 
 /// Every function of the archive group; the commands of the same names run them.
 pub const ARCHIVE: [&str; 5] = [
@@ -83,43 +91,86 @@ pub fn builtin_providers() -> Vec<Provider> {
         line.push("{files}");
         command(&line)
     };
-    vec![Provider {
-        id: "ark".into(),
-        name: "Ark".into(),
-        program: "ark".into(),
-        commands: [
-            (
-                EXTRACT_HERE,
-                ark(&["--batch", "--autodestination", "--autosubfolder"]),
-            ),
-            // Ark asks for the folder itself, so Tablion needs no folder dialog for this.
-            (EXTRACT_TO, ark(&["--batch", "--dialog"])),
-            (COMPRESS, ark(&["--add", "--changetofirstpath"])),
-            (
-                COMPRESS_ZIP,
-                ark(&[
-                    "--batch",
-                    "--add",
-                    "--autofilename",
-                    "zip",
-                    "--changetofirstpath",
-                ]),
-            ),
-            (
-                COMPRESS_TAR_GZ,
-                ark(&[
-                    "--batch",
-                    "--add",
-                    "--autofilename",
-                    "tar.gz",
-                    "--changetofirstpath",
-                ]),
-            ),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
-        .collect(),
-    }]
+    // The file dialogs print the chosen path and exit with 1 when the user gives up. `{start}` is
+    // a folder or a file to start from, `{title}` the title of the window.
+    let kdialog = |mode: &str| {
+        command(&[
+            "kdialog",
+            "--title",
+            "{title}",
+            mode,
+            "{start}",
+            "*.json|JSON (*.json)",
+        ])
+    };
+    let zenity = |save: bool| {
+        let mut line = vec![
+            "zenity",
+            "--file-selection",
+            "--title={title}",
+            "--filename={start}",
+            "--file-filter=JSON | *.json",
+        ];
+        if save {
+            line.extend(["--save", "--confirm-overwrite"]);
+        }
+        command(&line)
+    };
+    let dialogs = |id: &str, name: &str, open: Vec<String>, save: Vec<String>| Provider {
+        id: id.into(),
+        name: name.into(),
+        program: id.into(),
+        commands: [(DIALOG_OPEN, open), (DIALOG_SAVE, save)]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+    };
+    vec![
+        Provider {
+            id: "ark".into(),
+            name: "Ark".into(),
+            program: "ark".into(),
+            commands: [
+                (
+                    EXTRACT_HERE,
+                    ark(&["--batch", "--autodestination", "--autosubfolder"]),
+                ),
+                // Ark asks for the folder itself, so Tablion needs no folder dialog for this.
+                (EXTRACT_TO, ark(&["--batch", "--dialog"])),
+                (COMPRESS, ark(&["--add", "--changetofirstpath"])),
+                (
+                    COMPRESS_ZIP,
+                    ark(&[
+                        "--batch",
+                        "--add",
+                        "--autofilename",
+                        "zip",
+                        "--changetofirstpath",
+                    ]),
+                ),
+                (
+                    COMPRESS_TAR_GZ,
+                    ark(&[
+                        "--batch",
+                        "--add",
+                        "--autofilename",
+                        "tar.gz",
+                        "--changetofirstpath",
+                    ]),
+                ),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+        },
+        dialogs(
+            "kdialog",
+            "KDialog",
+            kdialog("--getopenfilename"),
+            kdialog("--getsavefilename"),
+        ),
+        dialogs("zenity", "Zenity", zenity(false), zenity(true)),
+    ]
 }
 
 /// Why a function could not be carried out.
@@ -179,6 +230,50 @@ impl Tools {
             .filter(|c| matches!(self.registry.resolve(c, &installed), Resolution::Ready(_)))
             .map(|c| (*c).to_owned())
             .collect()
+    }
+
+    /// Which programs of the providers are installed (for the page of the settings). Looks at the
+    /// file system: call it from a task.
+    pub fn installed_programs(&self) -> std::collections::BTreeMap<String, bool> {
+        let installed = self.installed();
+        self.registry
+            .providers()
+            .iter()
+            .map(|info| {
+                (
+                    info.provider.program.clone(),
+                    installed(&info.provider.program),
+                )
+            })
+            .collect()
+    }
+
+    /// Whether some installed program can show a file dialog.
+    pub fn can_choose_file(&self) -> bool {
+        let installed = self.installed();
+        [DIALOG_OPEN, DIALOG_SAVE]
+            .iter()
+            .all(|c| matches!(self.registry.resolve(c, &installed), Resolution::Ready(_)))
+    }
+
+    /// Lets the user choose a file (`DIALOG_OPEN`) or a name to write (`DIALOG_SAVE`) in the
+    /// window of an installed program, starting at `start`. `None` if the user gave up. Waits
+    /// until the window is closed: call it from a task.
+    pub fn choose_file(
+        &self,
+        capability: &str,
+        start: &std::path::Path,
+        title: &str,
+    ) -> Result<Option<std::path::PathBuf>, ToolError> {
+        let done = self.run(
+            capability,
+            &[
+                ("start", Value::Path(start.to_owned())),
+                ("title", Value::Text(title.to_owned())),
+            ],
+        )?;
+        let chosen = done.finished.stdout.lines().next().unwrap_or_default();
+        Ok((done.finished.success() && !chosen.is_empty()).then(|| chosen.into()))
     }
 
     /// Carries out a function and waits for the program.

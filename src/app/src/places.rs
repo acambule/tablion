@@ -116,6 +116,19 @@ impl Sidebar {
         }
     }
 
+    /// Puts a whole sidebar in place of the one shown (the drives stay as they are now) and
+    /// has it written.
+    pub fn replace(&mut self, places: Places) {
+        self.places = places;
+        self.set_volumes(self.volumes.clone());
+        self.mark_changed();
+    }
+
+    #[cfg(test)]
+    pub fn places_for_test(&self) -> &Places {
+        &self.places
+    }
+
     /// The folder an entry leads to; none for a drive that is not mounted.
     pub fn path_of(&self, target: &Target) -> Option<PathBuf> {
         match target {

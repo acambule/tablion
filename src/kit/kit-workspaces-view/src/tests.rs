@@ -253,6 +253,34 @@ fn the_bar_of_groups_shows_with_two_groups_only() {
 }
 
 #[test]
+fn a_group_has_a_cross_only_when_asked_for() {
+    let (w, g, _) = state();
+    let mut h = Harness::new(w);
+    let other = h.ws.add_group("Other", "");
+    h.ws.activate_group(g).unwrap();
+    h.settle();
+    let chip = |h: &Harness| {
+        h.view
+            .geometry
+            .chips
+            .iter()
+            .find(|(id, _)| *id == other)
+            .unwrap()
+            .1
+    };
+    let narrow = chip(&h);
+    // Without the cross a click on the right edge only chooses the group.
+    h.click(pos2(narrow.max.x - 8.0, narrow.center().y));
+    assert_eq!(h.take(), [Event::ActivateGroup(other)]);
+    h.view.group_close = true;
+    h.settle();
+    let wide = chip(&h);
+    assert!(wide.width() > narrow.width());
+    h.click(pos2(wide.max.x - 8.0, wide.center().y));
+    assert_eq!(h.take(), [Event::Group(other, GroupAction::Close)]);
+}
+
+#[test]
 fn a_tab_dragged_to_another_pane_is_reported_as_a_move() {
     let (mut w, g, [a, ..]) = state();
     w.set_split(g, Split::Two).unwrap();

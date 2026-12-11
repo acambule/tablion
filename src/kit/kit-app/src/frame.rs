@@ -461,6 +461,55 @@ impl<A: Application> KitApp<A> {
             resolved = resolve(&[&self.user]);
         }
         self.settings = resolved;
+        self.apply_setting(key);
+    }
+
+    /// Puts every setting back to its default; the old file stays as `settings.json.bak`.
+    fn reset_settings(&mut self) {
+        if let Some(dir) = self.paths.config.clone() {
+            let path = user_settings_path(&dir);
+            if path.exists() {
+                let backup = path.with_extension("json.bak");
+                if let Err(e) = std::fs::copy(&path, &backup) {
+                    tracing::error!("settings not backed up, left as they are: {e}");
+                    self.message = Some(tf(
+                        "status.settings_reset_failed",
+                        &[("reason", &e.to_string())],
+                    ));
+                    return;
+                }
+            }
+            if let Err(e) = std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(&path, kit_settings::template("User settings")))
+            {
+                tracing::error!("settings not reset: {e}");
+                self.message = Some(tf(
+                    "status.settings_reset_failed",
+                    &[("reason", &e.to_string())],
+                ));
+                return;
+            }
+            self.user = load_user(Some(&dir));
+        } else {
+            self.user = Layer::default();
+        }
+        let user = self.user.clone();
+        self.settings = resolve(&[&user]);
+        for key in [
+            "workbench.colorTheme",
+            "window.language",
+            "window.navigation",
+            "window.activityBarPosition",
+            "window.statusBar",
+            "keybindings.layout",
+        ] {
+            self.apply_setting(key);
+        }
+        self.message = Some(t("status.settings_reset").to_owned());
+    }
+
+    /// Applies what a changed setting means for the window.
+    fn apply_setting(&mut self, key: &str) {
         match key {
             "workbench.colorTheme" => {
                 self.themes.select(&self.settings.color_theme);
@@ -637,6 +686,7 @@ impl<A: Application> KitApp<A> {
             Request::ShowPanel(panel) => self.show_panel(&panel),
             Request::Close(panel) => self.close_panel(&panel),
             Request::SetSetting(key, value) => self.set_setting(&key, value),
+            Request::ResetSettings => self.reset_settings(),
             Request::ShowView(view) => {
                 if self.views().iter().any(|v| v.id == view) {
                     self.primary.view = Some(view);

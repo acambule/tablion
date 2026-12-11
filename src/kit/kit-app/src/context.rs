@@ -15,6 +15,7 @@ pub(crate) enum Request {
     ShowPanel(PanelId),
     Close(PanelId),
     SetSetting(String, Value),
+    ResetSettings,
     ShowView(String),
     SetFolder(Option<PathBuf>),
     OpenFile { path: PathBuf, preview: bool },
@@ -71,6 +72,12 @@ impl Context<'_> {
     /// Changes a setting and writes it into the user file.
     pub fn set_setting(&mut self, key: impl Into<String>, value: Value) {
         self.requests.push(Request::SetSetting(key.into(), value));
+    }
+
+    /// Puts every setting back to its default. The user file is kept as `settings.json.bak`
+    /// (one generation) and rewritten from the template.
+    pub fn reset_settings(&mut self) {
+        self.requests.push(Request::ResetSettings);
     }
 
     /// Opens a document tab in the center, or brings it to the front.

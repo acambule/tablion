@@ -117,6 +117,13 @@ impl Operand {
     }
 }
 
+/// One entry of [`Operation::RenameMany`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameItem {
+    pub source: Operand,
+    pub new_name: RawPath,
+}
+
 /// What to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Operation {
@@ -138,6 +145,18 @@ pub enum Operation {
     Rename {
         source: Operand,
         new_name: RawPath,
+    },
+    /// Sets the permission bits (`0o777`) of one entry. The bits above them (setuid, setgid,
+    /// sticky) stay as they are. A link has no mode of its own and is refused, not followed.
+    SetMode {
+        target: Operand,
+        mode: u32,
+    },
+    /// Renames many entries as one job: all of them or none. A new name may be the current name
+    /// of another entry of the job (names can be swapped); nothing outside of the job is
+    /// replaced. If a step fails, what was renamed is renamed back.
+    RenameMany {
+        items: Vec<RenameItem>,
     },
     Copy {
         sources: Vec<Operand>,

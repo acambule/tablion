@@ -278,5 +278,25 @@ fn a_chatty_program_does_not_hang_and_only_the_start_is_kept() {
     let done = run(&[tool.into_os_string()]).unwrap();
     assert!(done.success());
     assert!(done.stderr.len() <= 4096);
+    // The same for the normal output, with both at once.
+    let both = script(
+        &d,
+        "both",
+        "head -c 200000 /dev/zero | tr '\\0' 'y'\nhead -c 200000 /dev/zero | tr '\\0' 'x' >&2",
+    );
+    let done = run(&[both.into_os_string()]).unwrap();
+    assert!(done.success());
+    assert!(done.stdout.len() <= 65536 && done.stdout.starts_with('y'));
+    assert!(done.stderr.len() <= 4096);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn what_a_program_prints_is_kept_without_the_final_line_break() {
+    let _turn = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = dir("printing");
+    let tool = script(&d, "chooser", "echo \"/home/me/a b.json\"");
+    let done = run(&[tool.into_os_string()]).unwrap();
+    assert_eq!(done.stdout, "/home/me/a b.json");
     let _ = std::fs::remove_dir_all(&d);
 }

@@ -1232,3 +1232,242 @@ fn archive_functions_follow_the_selection() {
     testing::frame(&mut app, &ctx);
     assert!(all.iter().all(|c| !enabled(&mut app, c)));
 }
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+#[test]
+fn rename_many_asks_for_a_rule_and_renames_all_files_in_one_job() {
+    let dir = Temp::new("batch");
+    std::fs::write(dir.0.join("b.txt"), "b").expect("file");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt", "b.txt"]);
+    // One file is renamed in its field; with several the dialog opens.
+    desk(&mut app).select_for_test(&["a.txt", "b.txt"]);
+    assert!(app.application_mut().enabled_for_test("file.rename"));
+    app.execute("file.rename", &ctx);
+    testing::frame(&mut app, &ctx);
+    // Two files that would get one name are refused ...
+    assert_eq!(desk(&mut app).batch_for_test("b{ext}", false), Some(None));
+    // ... a good rule gives the job.
+    let action = desk(&mut app)
+        .batch_for_test("x_{0n}{ext}", false)
+        .expect("the dialog is open")
+        .expect("the rule is good");
+    app.application_mut().request_for_test(action, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "x_01.txt", "x_02.txt"]);
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it reads back a file in its own temp folder"
+)]
+fn properties_show_the_selected_entry_and_apply_name_and_permissions_as_jobs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::fileops::FileAction;
+    let dir = Temp::new("props");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt"]);
+    // Nothing selected: the folder itself. Several entries: none.
+    assert!(app.application_mut().enabled_for_test("file.properties"));
+    desk(&mut app).select_for_test(&["sub", "a.txt"]);
+    assert!(!app.application_mut().enabled_for_test("file.properties"));
+    desk(&mut app).select_for_test(&["a.txt"]);
+    assert!(app.application_mut().enabled_for_test("file.properties"));
+    app.execute("file.properties", &ctx);
+    // The entry is read on a task; the dialog holds it after a few frames.
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut changes = None;
+    while Instant::now() < end && changes.as_ref().is_none_or(Vec::is_empty) {
+        testing::frame(&mut app, &ctx);
+        changes =
+            desk(&mut app).properties_for_test(|d| d.edit_for_test(Some("b.txt"), Some(0o600)));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let changes = changes.expect("the dialog is open");
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    for change in changes {
+        let action = match change {
+            crate::properties::Change::Mode { target, mode } => {
+                FileAction::SetMode { target, mode }
+            }
+            crate::properties::Change::Rename { target, new_name } => {
+                FileAction::Rename { target, new_name }
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        app.application_mut().request_for_test(action, &ctx);
+    }
+    wait_for_rows(&mut app, &ctx, &["sub", "b.txt"]);
+    let mode = std::fs::metadata(dir.0.join("b.txt"))
+        .expect("renamed")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn the_settings_decide_where_a_middle_click_opens_and_what_a_new_group_holds() {
+    let dir = Temp::new("options");
+    let (mut app, ctx) = started(&dir);
+    let shown = |app: &mut KitApp<Tablion>| desk(app).groups().focused_tab().map(|t| t.id);
+    let first = shown(&mut app);
+    let (_, start) = counts(&mut app);
+    // By default the new tab stays behind.
+    desk(&mut app).middle_click_for_test(dir.0.join("sub"));
+    assert_eq!(counts(&mut app), (1, start + 1));
+    assert_eq!(
+        shown(&mut app),
+        first,
+        "the tab behind does not take the place"
+    );
+    // Set to the foreground, the new tab is shown.
+    app.set_setting_for_test("middle_click_new_tab_behavior", "foreground");
+    settle(&mut app, &ctx);
+    desk(&mut app).middle_click_for_test(dir.0.join("sub"));
+    assert_eq!(counts(&mut app), (1, start + 2));
+    assert_ne!(shown(&mut app), first);
+    // A new group holds one tab, or copies of all the tabs when the setting says so.
+    let (mut other, ctx) = started(&dir);
+    let (_, base) = counts(&mut other);
+    desk(&mut other).middle_click_for_test(dir.0.join("sub"));
+    other.execute("group.new", &ctx);
+    assert_eq!(counts(&mut other), (2, base + 1 + 1));
+    let (mut copying, ctx) = started(&dir);
+    copying.set_setting_for_test("group_creation_behavior", "copy_tabs");
+    settle(&mut copying, &ctx);
+    desk(&mut copying).middle_click_for_test(dir.0.join("sub"));
+    copying.execute("group.new", &ctx);
+    assert_eq!(counts(&mut copying), (2, 2 * (base + 1)));
+}
+
+#[test]
+fn an_exported_session_has_the_tabs_as_the_panes_show_them_and_reads_back() {
+    let dir = Temp::new("export");
+    let (mut app, ctx) = started(&dir);
+    app.execute("tab.new", &ctx);
+    settle(&mut app, &ctx);
+    let (groups, tabs) = counts(&mut app);
+    let text = desk(&mut app).export_text();
+    let imported = tablion_import::read(&text).expect("a bundle of this version");
+    assert_eq!(imported.groups.len(), groups);
+    assert_eq!(
+        imported.groups.iter().map(|g| g.tab_count()).sum::<usize>(),
+        tabs
+    );
+    // The folder of the command line is among the tabs.
+    let folders: Vec<_> = imported.groups[0].panes[0]
+        .tabs
+        .iter()
+        .map(|t| t.state.folder.clone())
+        .collect();
+    assert!(folders.contains(&dir.0), "{folders:?}");
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it reads only from a folder of its own in the temp folder"
+)]
+fn what_the_user_sets_up_for_the_programs_is_used_at_once_and_kept_in_the_file() {
+    use crate::programs::Change;
+    use tablion_core::tools::{COMPRESS, ConfigStore};
+
+    let dir = std::env::temp_dir().join(format!("tablion-{}-programs", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = ConfigStore::new(dir.join("tools.json"));
+    let file = store.path().to_owned();
+    let app = Tablion::default().with_tools(Default::default(), store, true);
+    let mut app = KitApp::new(IDENTITY, app, Paths::default());
+    let ctx = egui::Context::default();
+    testing::frame(&mut app, &ctx);
+
+    let added = Change::Add {
+        name: "My Pack".into(),
+        program: "my-pack".into(),
+    };
+    let command = Change::Command {
+        provider: "my-pack".into(),
+        function: COMPRESS.into(),
+        words: Some(vec!["my-pack".into(), "{files}".into()]),
+    };
+    let choose = Change::Choose {
+        function: COMPRESS.into(),
+        provider: Some("my-pack".into()),
+    };
+    app.application_mut()
+        .change_programs_for_test(vec![added, command, choose], &ctx);
+    // Used at once: the function now has two providers, and the user's is the chosen one.
+    let tools = app.application().tools_for_test();
+    assert_eq!(tools.registry().offering(COMPRESS).count(), 2);
+    assert_eq!(tools.registry().choice(COMPRESS), Some("my-pack"));
+    // And written, on a task.
+    let end = Instant::now() + Duration::from_secs(3);
+    while !file.exists() && Instant::now() < end {
+        testing::frame(&mut app, &ctx);
+    }
+    let text = std::fs::read_to_string(&file).expect("the setup is written");
+    assert!(
+        text.contains("my-pack") && text.contains("My Pack"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+fn the_sidebar_and_settings_of_the_old_version_are_taken_over_and_the_old_files_stay() {
+    use tablion_core::{Kind, Target};
+
+    let dir = std::env::temp_dir().join(format!("tablion-{}-legacy", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp folder");
+    let navigator = r#"{"groups":[{"name":"Places","entries":[
+        {"label":"Home","dynamic":"home","active":true},
+        {"label":"W","source":"custom","path":"/mnt/w/W","active":true}]}]}"#;
+    let settings = r#"{"application_double_click_behavior":"edit","remote_enabled":true}"#;
+    std::fs::write(dir.join("navigator.json"), navigator).expect("file");
+    std::fs::write(dir.join("editor_settings.json"), settings).expect("file");
+
+    let mut app = KitApp::new(IDENTITY, Tablion::default(), Paths::default());
+    app.application_mut().take_legacy_for_test(dir.clone());
+    let message = message_after(&mut app).expect("the user is told");
+    assert!(message.contains("1 "), "{message}");
+
+    let places = app.application().places_for_test();
+    let favorites = places
+        .groups()
+        .iter()
+        .find(|g| g.kind == Kind::Favorites)
+        .expect("favorites");
+    assert!(
+        favorites
+            .entries
+            .iter()
+            .any(|e| matches!(&e.target, Some(Target::Path { path }) if path == std::path::Path::new("/mnt/w/W")))
+    );
+    // Only read: the files are as they were.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("navigator.json")).expect("read"),
+        navigator
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

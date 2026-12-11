@@ -5,9 +5,9 @@ use kit_i18n::{language, lookup, t, tf};
 use kit_settings::{Kind, SettingDef, resolve_value, schema};
 use serde_json::Value;
 
-use crate::Application;
 use crate::frame::KitApp;
 use crate::unsaved::Question;
+use crate::{Application, Context};
 
 const SIZE: egui::Vec2 = egui::vec2(760.0, 460.0);
 
@@ -74,6 +74,15 @@ impl<A: Application> KitApp<A> {
                     ui.label(t("about.thirdParty"));
                     ui.label(t("about.icons"));
                     ui.label(t("about.fonts"));
+                    ui.add_space(12.0);
+                    let mut cx = Context {
+                        queue: &mut self.queue,
+                        message: &mut self.message,
+                        user: &self.user,
+                        requests: &mut self.requests,
+                        folder: self.folder.as_deref(),
+                    };
+                    self.app.about_ui(ui, &mut cx);
                 }
                 Dialog::Unsaved(_) => {}
             }
@@ -89,7 +98,7 @@ impl<A: Application> KitApp<A> {
     }
 
     fn settings_body(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         height: f32,
         category: &mut Option<&'static str>,
@@ -103,7 +112,11 @@ impl<A: Application> KitApp<A> {
                 categories.push(def.category);
             }
         }
-        let current = category.unwrap_or(categories[0]);
+        let pages = self.app.settings_pages();
+        categories.extend(pages.iter().copied());
+        let Some(current) = category.or_else(|| categories.first().copied()) else {
+            return;
+        };
         ui.horizontal_top(|ui| {
             ui.allocate_ui(egui::vec2(170.0, height), |ui| {
                 ui.vertical(|ui| {
@@ -123,6 +136,17 @@ impl<A: Application> KitApp<A> {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
+                        if pages.contains(&current) {
+                            let mut cx = Context {
+                                queue: &mut self.queue,
+                                message: &mut self.message,
+                                user: &self.user,
+                                requests: &mut self.requests,
+                                folder: self.folder.as_deref(),
+                            };
+                            self.app.settings_page_ui(current, ui, &mut cx);
+                            return;
+                        }
                         for def in all.iter().filter(|d| d.category == current) {
                             self.setting_row(ui, def, drafts, changes);
                             ui.add_space(10.0);

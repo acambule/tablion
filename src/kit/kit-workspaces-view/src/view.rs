@@ -109,6 +109,10 @@ pub struct WorkspacesView {
     /// What files are dragged over and since when (egui time), for bringing it to the front.
     pub(crate) dwell: Option<((u8, u64), f64)>,
     pub geometry: Geometry,
+    /// The close sign of a tab is always drawn, not only on the active tab and on hover.
+    pub tab_close_always: bool,
+    /// Groups get a close sign too (drawn on the active group and on hover).
+    pub group_close: bool,
 }
 
 impl WorkspacesView {
@@ -186,7 +190,10 @@ impl WorkspacesView {
                 colors.text_inactive
             };
             let galley = painter.layout_no_wrap(g.name.clone(), font.clone(), color);
-            let width = galley.size().x + 2.0 * PAD + if has_icon { 20.0 } else { 0.0 };
+            let width = galley.size().x
+                + 2.0 * PAD
+                + if has_icon { 20.0 } else { 0.0 }
+                + if self.group_close { CLOSE } else { 0.0 };
             let chip =
                 Rect::from_min_size(pos2(x, bar.min.y + 3.0), vec2(width, bar.height() - 3.0));
             x += width + 2.0;
@@ -230,6 +237,20 @@ impl WorkspacesView {
                 galley,
                 color,
             );
+            if self.group_close {
+                let close = Rect::from_center_size(
+                    pos2(chip.max.x - PAD / 2.0 - CLOSE / 2.0, chip.center().y),
+                    vec2(CLOSE, CLOSE),
+                );
+                let button =
+                    ui.interact(close, Id::new(("ws_group_close", g.id.0)), Sense::click());
+                if button.clicked() {
+                    events.push(Event::Group(g.id, GroupAction::Close));
+                }
+                if active || response.hovered() || button.hovered() {
+                    bars::cross(&painter, close, button.hovered(), color, colors.tab_hovered);
+                }
+            }
             response.context_menu(|ui| {
                 let mut ask = |ui: &mut Ui, key: &str, action: GroupAction| {
                     if ui.button(t(key)).clicked() {
@@ -477,7 +498,7 @@ impl WorkspacesView {
                 if button.clicked() {
                     events.push(Event::Tab(tab.id, TabAction::Close));
                 }
-                if active || response.hovered() || button.hovered() {
+                if self.tab_close_always || active || response.hovered() || button.hovered() {
                     bars::cross(
                         &painter,
                         close,

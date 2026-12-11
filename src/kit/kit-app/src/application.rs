@@ -78,6 +78,18 @@ pub trait Application {
         Vec::new()
     }
 
+    /// Pages of the settings dialog the application draws itself, after the groups of the
+    /// settings. The title is the text `settings.category.<id>`.
+    fn settings_pages(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Draws one of [`Application::settings_pages`].
+    fn settings_page_ui(&mut self, _page: &str, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
+
+    /// Adds to the "about" dialog, below the name and the version.
+    fn about_ui(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
+
     /// The views of the primary sidebar, in the order of the activity bar.
     fn views(&self) -> &'static [View] {
         &[]

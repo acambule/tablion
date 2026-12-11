@@ -1,6 +1,6 @@
 //! Tablion: the application on top of the kit.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
 use tablion_core::tools::{self, Tools};
 use tablion_core::{Loaded, Places, PlacesStore, Store, UserDirs};
 
-use crate::desk::{Desk, Effect};
+use crate::desk::{Desk, Effect, FilePurpose};
 use crate::fileops::{ClipAction, FileAction, Target};
 use crate::jobs::{Jobs, Notice};
 use crate::openwith::{AppChoice, OpenWith};
@@ -53,8 +53,10 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("view.reset", "view"),
     CommandDef::new("file.open", "files"),
     CommandDef::new("file.openTab", "files"),
+    CommandDef::new("file.edit", "files"),
     CommandDef::new("file.copyPath", "files"),
     CommandDef::new("file.rename", "files"),
+    CommandDef::new("file.properties", "files"),
     CommandDef::new("file.trash", "files"),
     CommandDef::new("file.delete", "files"),
     CommandDef::new("file.duplicate", "files"),
@@ -88,6 +90,7 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("split.toggle", "tabs"),
     CommandDef::new("pane.next", "tabs"),
     CommandDef::new("session.import", "tabs"),
+    CommandDef::new("session.export", "tabs"),
 ];
 
 /// The commands that the file list of the focused pane carries out.
@@ -121,8 +124,10 @@ const PANE_COMMANDS: &[&str] = &[
     "view.reset",
     "file.open",
     "file.openTab",
+    "file.edit",
     "file.copyPath",
     "file.rename",
+    "file.properties",
     "file.trash",
     "file.delete",
     "file.duplicate",
@@ -142,6 +147,7 @@ const KEYS: &str = r#"[
   { "key": "alt+up",    "command": "nav.up" },
   { "key": "backspace", "command": "nav.back", "when": "filesFocus" },
   { "key": "f2",        "command": "file.rename",    "when": "filesFocus" },
+  { "key": "alt+return", "command": "file.properties", "when": "filesFocus" },
   { "key": "delete",    "command": "file.trash",     "when": "filesFocus" },
   { "key": "shift+delete", "command": "file.delete", "when": "filesFocus" },
   { "key": "ctrl+c",    "command": "file.copy",      "when": "filesFocus" },
@@ -181,6 +187,15 @@ const SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
 /// What background tasks of Tablion report.
 #[derive(Debug)]
 pub enum Report {
+    /// The user answered a file dialog: the file, `None` for giving up, or why it did not show.
+    FileChosen {
+        purpose: FilePurpose,
+        result: Result<Option<PathBuf>, String>,
+    },
+    /// A session was written (the file) or could not be.
+    Exported(Result<PathBuf, String>),
+    /// The files Tablion keeps were put aside (the number), or that failed.
+    ResetDone(Result<usize, String>),
     /// The session of the old version was read (or could not be).
     Legacy {
         path: PathBuf,
@@ -197,8 +212,19 @@ pub enum Report {
     Extracted,
     /// Whether Tablion is the program for folders now, or why not.
     DefaultManager(Result<(), String>),
+    /// The entry for the dialog "Properties" was read, with the programs for its type.
+    Properties {
+        path: PathBuf,
+        result: Result<crate::properties::Loaded, String>,
+    },
+    /// The sidebar and settings of the old version were read (or could not be).
+    LegacySetup(Result<tablion_import::setup::Setup, String>),
+    /// A program was made the default for a type.
+    DefaultApp(Result<(), String>),
     /// Which functions of the archive group a program is installed for.
     ToolsAvailable(std::collections::BTreeSet<String>),
+    /// Which programs of the providers are installed.
+    ProgramsLooked(std::collections::BTreeMap<String, bool>),
     /// A program ran for a function (or could not).
     ToolRan {
         capability: String,
@@ -231,6 +257,8 @@ pub enum Report {
 
 /// How often the drives are looked at.
 const SCAN_EVERY: Duration = Duration::from_secs(3);
+/// How long after the last edit the setup of the programs is written.
+const TOOLS_SAVE_AFTER: Duration = Duration::from_millis(600);
 
 /// How long a paste waits for the program that holds the clipboard.
 const PASTE_WAIT: Duration = Duration::from_secs(5);
@@ -261,6 +289,17 @@ pub struct Tablion {
     /// Why the clipboard of the window system is not used, told to the user once.
     clip_problem: Option<String>,
     last_paste: Option<Instant>,
+    /// The factory reset has begun: nothing is saved any more, or it would bring the old state
+    /// back. The window closes when the files are put aside.
+    reset_started: bool,
+    /// The reset waits for a yes.
+    reset_asked: bool,
+    /// Taking over the sidebar and settings of the old version waits for a yes.
+    legacy_asked: bool,
+    /// Where the files of the old version are.
+    legacy_dir: PathBuf,
+    /// What the settings say, as read at the last frame.
+    options: crate::settings::Options,
     /// The programs of the desktop that open files.
     open_with: OpenWith,
     /// The programs that do archives for us, and what the user set up.
@@ -268,6 +307,15 @@ pub struct Tablion {
     /// The functions that an installed program serves; `None` until the look at the system is
     /// done (they count as available meanwhile).
     tools_available: Option<std::collections::BTreeSet<String>>,
+    /// What the user set up for the programs, and where it is kept (`None` in tests).
+    tools_config: tools::Config,
+    tools_store: Option<std::sync::Arc<tools::ConfigStore>>,
+    /// A file of a newer version or a damaged one is not written over.
+    tools_may_save: bool,
+    /// When the setup changed and is not yet written: edits come key by key.
+    tools_changed: Option<Instant>,
+    /// The page "External programs" of the settings.
+    programs: crate::programs::Page,
     /// What the other program was last told about a drop at the pointer.
     drop_accepted: Option<bool>,
     /// The socket for later starts of the program; none in tests.
@@ -328,9 +376,19 @@ impl Default for Tablion {
             clipboard: None,
             clip_problem: None,
             last_paste: None,
+            reset_started: false,
+            reset_asked: false,
+            legacy_asked: false,
+            legacy_dir: tablion_import::setup::legacy_config_dir(),
+            options: crate::settings::Options::default(),
             open_with: OpenWith::default(),
             tools: Tools::new(&tablion_core::tools::Config::default()),
             tools_available: None,
+            tools_config: tools::Config::default(),
+            tools_store: None,
+            tools_may_save: false,
+            tools_changed: None,
+            programs: crate::programs::Page::default(),
             drop_accepted: None,
             #[cfg(test)]
             trashes_for_test: None,
@@ -550,6 +608,7 @@ impl Tablion {
             if let Some(trashes) = self.trashes_for_test.take() {
                 desk.set_trashes_for_test(trashes);
             }
+            desk.set_options(&self.options);
             for folder in std::mem::take(&mut self.arguments) {
                 desk.open_folder(folder);
             }
@@ -568,8 +627,16 @@ impl Tablion {
     }
 
     /// What the user set up for the programs that do archives and the like.
-    pub fn with_tools(mut self, config: &tablion_core::tools::Config) -> Self {
-        self.tools = Tools::new(config);
+    pub fn with_tools(
+        mut self,
+        config: tools::Config,
+        store: tools::ConfigStore,
+        may_save: bool,
+    ) -> Self {
+        self.tools = Tools::new(&config);
+        self.tools_config = config;
+        self.tools_store = Some(std::sync::Arc::new(store));
+        self.tools_may_save = may_save;
         self
     }
 
@@ -625,6 +692,34 @@ impl Tablion {
         self.dropped(drop);
     }
 
+    /// The user's edits on the page "External programs", written at once.
+    #[cfg(test)]
+    pub fn change_programs_for_test(
+        &mut self,
+        changes: Vec<crate::programs::Change>,
+        ctx: &egui::Context,
+    ) {
+        self.change_programs(changes, ctx);
+        self.save_tools();
+    }
+
+    /// Takes over the files of the old version from this folder, as the page "Data" does.
+    #[cfg(test)]
+    pub fn take_legacy_for_test(&mut self, dir: PathBuf) {
+        self.legacy_dir = dir;
+        self.start_legacy_import();
+    }
+
+    #[cfg(test)]
+    pub fn places_for_test(&self) -> &tablion_core::Places {
+        self.sidebar.places_for_test()
+    }
+
+    #[cfg(test)]
+    pub fn tools_for_test(&self) -> &Tools {
+        &self.tools
+    }
+
     #[cfg(test)]
     pub fn menu_apps_for_test(&self) -> Option<Vec<AppChoice>> {
         self.desk.as_ref().and_then(Desk::menu_apps_for_test)
@@ -653,12 +748,43 @@ impl Tablion {
     /// Opens a file with the program of the system. It waits for that program to take it, so it
     /// runs on a task, not on the window thread.
     fn open(&self, path: PathBuf) {
+        // A double click on a program starts it, or edits it when the settings say so.
+        let wants_editor = self.options.double_click_edits;
+        let editor = self.options.editor.clone();
         self.tasks.spawn(Spec::lane("open"), move |_| {
+            if wants_editor
+                && tablion_core::editor::is_editable(&path)
+                && tablion_core::editor::is_program(
+                    &path,
+                    tablion_core::editor::is_executable(&path),
+                )
+            {
+                return Self::edit_file(&path, &editor);
+            }
             kit_fileops::open(&path).map_err(|e| match e {
                 FsError::System(path, text) => Stop::failed(format!("{}: {text}", path.display())),
                 other => Stop::failed(format!("{other:?}")),
             })
         });
+    }
+
+    fn edit(&self, path: PathBuf) {
+        let editor = self.options.editor.clone();
+        self.tasks
+            .spawn(Spec::lane("open"), move |_| Self::edit_file(&path, &editor));
+    }
+
+    /// Opens a file in the editor of the settings (the environment variable wins); without one
+    /// with the program of the desktop for its type.
+    fn edit_file(path: &Path, setting: &str) -> Result<(), Stop> {
+        let env = std::env::var("TABLION_EDITOR").ok();
+        match tablion_core::editor::preferred(env.as_deref(), setting) {
+            Some(editor) => tablion_core::editor::spawn(editor, path).map_err(Stop::failed),
+            None => kit_fileops::open(path).map_err(|e| match e {
+                FsError::System(path, text) => Stop::failed(format!("{}: {text}", path.display())),
+                other => Stop::failed(format!("{other:?}")),
+            }),
+        }
     }
 
     /// Entries were dropped on a folder. Without a key held and without knowing the device of the
@@ -803,6 +929,9 @@ impl Tablion {
 
     /// Writes the saved state on a task of its own.
     fn write(&self, store: Store, json: String) {
+        if self.reset_started {
+            return;
+        }
         self.tasks.spawn(Spec::lane("save"), move |_| {
             store
                 .write(&json)
@@ -848,11 +977,254 @@ impl Tablion {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    /// Reads an entry for the dialog "Properties" on a task.
+    fn read_properties(&self, path: PathBuf) {
+        let open_with = self.open_with.clone();
+        self.tasks.spawn(Spec::lane("properties"), move |job| {
+            let result = tablion_core::properties::read(&path)
+                .map(|props| {
+                    let (mime, apps) = open_with.info(&path);
+                    crate::properties::Loaded { props, mime, apps }
+                })
+                .map_err(|e| e.to_string());
+            job.send(Report::Properties { path, result });
+            Ok(())
+        });
+    }
+
+    /// Makes a program the default for a type, on a task: `mimeapps.list` is written.
+    fn set_default_app(&self, mime: String, id: String) {
+        let open_with = self.open_with.clone();
+        self.tasks.spawn(Spec::lane("open-with"), move |job| {
+            job.send(Report::DefaultApp(open_with.set_default(&mime, &id)));
+            Ok(())
+        });
+    }
+
+    /// The page "Data" of the settings: back to the defaults, back to the factory state.
+    fn data_page(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
+        ui.label(egui::RichText::new(t("data.session")).strong());
+        ui.add(egui::Label::new(egui::RichText::new(t("data.session.hint")).weak()).wrap());
+        ui.horizontal(|ui| {
+            for command in ["session.export", "session.import"] {
+                if ui.button(t(&format!("command.{command}"))).clicked() {
+                    cx.command(command.to_owned());
+                }
+            }
+        });
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t("data.legacy")).strong());
+        ui.add(egui::Label::new(egui::RichText::new(t("data.legacy.hint")).weak()).wrap());
+        if self.legacy_asked {
+            ui.add(egui::Label::new(t("data.legacy.ask")).wrap());
+            ui.horizontal(|ui| {
+                if ui.button(t("data.legacy.yes")).clicked() {
+                    self.legacy_asked = false;
+                    self.start_legacy_import();
+                }
+                if ui.button(t("dialog.cancel")).clicked() {
+                    self.legacy_asked = false;
+                }
+            });
+        } else if ui.button(t("data.legacy.button")).clicked() {
+            self.legacy_asked = true;
+        }
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t("data.settings")).strong());
+        ui.add(egui::Label::new(egui::RichText::new(t("data.settings.hint")).weak()).wrap());
+        if ui.button(t("data.settings.reset")).clicked() {
+            cx.reset_settings();
+        }
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t("data.factory")).strong());
+        ui.add(egui::Label::new(egui::RichText::new(t("data.factory.hint")).weak()).wrap());
+        if !self.reset_asked {
+            if ui.button(t("data.factory.reset")).clicked() {
+                self.reset_asked = true;
+            }
+            return;
+        }
+        ui.add(egui::Label::new(t("data.factory.ask")).wrap());
+        ui.horizontal(|ui| {
+            if ui.button(t("data.factory.yes")).clicked() {
+                self.reset_asked = false;
+                cx.reset_settings();
+                self.start_reset();
+            }
+            if ui.button(t("dialog.cancel")).clicked() {
+                self.reset_asked = false;
+            }
+        });
+    }
+
+    /// Shows the file dialog of an installed program on a task. Without one an import falls back
+    /// to the session of the old version, and an export says what is missing.
+    fn choose_file(&mut self, purpose: FilePurpose, start: PathBuf, cx: &mut Context<'_>) {
+        if !self.tools.can_choose_file() {
+            match (purpose, self.desk.as_mut()) {
+                (FilePurpose::ImportSession, Some(desk)) => {
+                    let mut effects = Vec::new();
+                    desk.import_from(Desk::legacy_path(), &mut effects);
+                    self.handle(effects, cx);
+                }
+                _ => cx.message(t("session.no_dialog").to_owned()),
+            }
+            return;
+        }
+        let (capability, title) = match purpose {
+            FilePurpose::ImportSession => (
+                tablion_core::tools::DIALOG_OPEN,
+                t("session.import_title").to_owned(),
+            ),
+            FilePurpose::ExportSession => (
+                tablion_core::tools::DIALOG_SAVE,
+                t("session.export_title").to_owned(),
+            ),
+        };
+        let tools = self.tools.clone();
+        self.tasks.spawn(Spec::lane("dialog"), move |job| {
+            let result = tools
+                .choose_file(capability, &start, &title)
+                .map_err(|e| Self::tool_message(capability, Err(e)));
+            job.send(Report::FileChosen { purpose, result });
+            Ok(())
+        });
+    }
+
+    /// Reads the sidebar and the settings of the old version on a task.
+    fn start_legacy_import(&self) {
+        let dir = self.legacy_dir.clone();
+        self.tasks.spawn(Spec::lane("import"), move |job| {
+            job.send(Report::LegacySetup(tablion_import::setup::read_dir(&dir)));
+            Ok(())
+        });
+    }
+
+    /// Puts what was read of the old version in place: the sidebar replaces the one shown, the
+    /// settings are set one by one.
+    fn take_legacy(&mut self, setup: tablion_import::setup::Setup, cx: &mut Context<'_>) {
+        if setup.places.is_none() && setup.settings.is_none() {
+            cx.message(tf(
+                "data.legacy.nothing",
+                &[("folder", &self.legacy_dir.display().to_string())],
+            ));
+            return;
+        }
+        let count = setup.settings.as_ref().map_or(0, Vec::len);
+        if let Some(places) = setup.places {
+            self.sidebar.replace(places);
+        }
+        for (key, value) in setup.settings.into_iter().flatten() {
+            cx.set_setting(key, value);
+        }
+        cx.message(tf(
+            "data.legacy.done",
+            &[
+                ("favorites", &setup.favorites.to_string()),
+                ("settings", &count.to_string()),
+                ("left", &setup.left_out.to_string()),
+            ],
+        ));
+    }
+
+    /// Writes the exported session on a task.
+    fn write_export(&self, mut path: PathBuf, text: String) {
+        if path.extension().is_none() {
+            path.set_extension("json");
+        }
+        self.tasks.spawn(Spec::lane("export"), move |job| {
+            let result = tablion_core::bundle::save(&path, &text)
+                .map(|()| path.clone())
+                .map_err(|e| format!("{}: {e}", path.display()));
+            job.send(Report::Exported(result));
+            Ok(())
+        });
+    }
+
+    /// Puts the files of Tablion aside on a task (after the saves that are under way, they run
+    /// on the same lane); the window closes when that is done.
+    fn start_reset(&mut self) {
+        self.reset_started = true;
+        let mut files = Vec::new();
+        if let Some(data) = kit_settings::data_dir() {
+            files.push(Store::new(&data).path().to_owned());
+            files.push(PlacesStore::new(&data).path().to_owned());
+        }
+        if let Some(config) = kit_settings::config_dir() {
+            files.push(config.join("tools.json"));
+        }
+        self.tasks.spawn(Spec::lane("save"), move |job| {
+            job.send(Report::ResetDone(tablion_core::reset::put_aside(&files)));
+            Ok(())
+        });
+    }
+
+    /// Applies what the user did on the page "External programs": the programs are chosen anew at
+    /// once, the file is written (and the system looked at again) a moment after the last edit.
+    fn change_programs(&mut self, changes: Vec<crate::programs::Change>, ctx: &egui::Context) {
+        use crate::programs::Change;
+        use tablion_core::tools_setup as setup;
+        if changes.is_empty() {
+            return;
+        }
+        let builtin = tools::builtin_providers();
+        for change in changes {
+            let config = &mut self.tools_config;
+            match change {
+                Change::Choose { function, provider } => {
+                    setup::set_choice(config, &function, provider.as_deref());
+                }
+                Change::Command {
+                    provider,
+                    function,
+                    words,
+                } => setup::set_command(config, &builtin, &provider, &function, words),
+                Change::Program { provider, program } => {
+                    setup::set_program(config, &builtin, &provider, &program);
+                }
+                Change::Add { name, program } => {
+                    // Only an empty name or program is refused, and the page does not send those.
+                    let _ = setup::add_provider(config, &builtin, &name, &program);
+                }
+                Change::Reset(id) => {
+                    setup::reset_provider(config, &id);
+                    self.programs.forget_drafts();
+                }
+                Change::ResetAll => {
+                    *config = tools::Config::default();
+                    self.programs.forget_drafts();
+                }
+            }
+        }
+        self.tools = Tools::new(&self.tools_config);
+        self.tools_changed = Some(Instant::now());
+        ctx.request_repaint_after(TOOLS_SAVE_AFTER);
+    }
+
+    /// Writes the setup of the programs on a task, and looks at the system again.
+    fn save_tools(&mut self) {
+        self.tools_changed = None;
+        self.look_for_tools();
+        let Some(store) = self.tools_store.clone() else {
+            return;
+        };
+        if !self.tools_may_save || self.reset_started {
+            return;
+        }
+        let config = self.tools_config.clone();
+        self.tasks.spawn(Spec::lane("tools-config"), move |_job| {
+            // The setup stays in memory for this run if the file cannot be written.
+            let _ = store.save(&config);
+            Ok(())
+        });
+    }
+
     /// Looks on a task for the programs that serve the archive functions.
     fn look_for_tools(&self) {
         let tools = self.tools.clone();
         self.tasks.spawn(Spec::lane("tools"), move |job| {
             job.send(Report::ToolsAvailable(tools.available()));
+            job.send(Report::ProgramsLooked(tools.installed_programs()));
             Ok(())
         });
     }
@@ -979,6 +1351,9 @@ impl Tablion {
 
     /// Writes the sidebar on a task of its own, in line with the other saves.
     fn write_places(&self, store: PlacesStore, json: String) {
+        if self.reset_started {
+            return;
+        }
         self.tasks.spawn(Spec::lane("save"), move |_| {
             store
                 .write(&json)
@@ -991,10 +1366,14 @@ impl Tablion {
         for effect in effects {
             match effect {
                 Effect::Open(path) => self.open(path),
+                Effect::Edit(path) => self.edit(path),
+                Effect::ChooseFile { purpose, start } => self.choose_file(purpose, start, cx),
                 Effect::Command(command) => cx.command(command),
                 Effect::Write { store, json } => self.write(store, json),
                 Effect::Message(text) => cx.message(text),
                 Effect::ReadLegacy(path) => self.read_legacy(path),
+                Effect::ReadProperties(path) => self.read_properties(path),
+                Effect::SetDefaultApp { mime, id } => self.set_default_app(mime, id),
                 Effect::File(action) => {
                     if let Some(ctx) = self.window.get().cloned() {
                         self.jobs(&ctx).request(action);
@@ -1030,6 +1409,31 @@ impl Application for Tablion {
 
     fn keybindings(&self) -> Option<&'static str> {
         Some(KEYS)
+    }
+
+    fn settings_pages(&self) -> &'static [&'static str] {
+        &["programs", "data"]
+    }
+
+    fn settings_page_ui(&mut self, page: &str, ui: &mut egui::Ui, cx: &mut Context<'_>) {
+        match page {
+            "data" => self.data_page(ui, cx),
+            "programs" => {
+                let changes = self.programs.ui(ui, &self.tools, &self.tools_config);
+                self.change_programs(changes, ui.ctx());
+            }
+            _ => {}
+        }
+    }
+
+    fn about_ui(&mut self, ui: &mut egui::Ui, _cx: &mut Context<'_>) {
+        ui.label(t("about.description"));
+        ui.add_space(6.0);
+        ui.label(t("about.license"));
+    }
+
+    fn settings(&self) -> Vec<kit_app::SettingDef> {
+        crate::settings::definitions()
     }
 
     fn menus(&self, menus: &mut Vec<Menu>) {
@@ -1087,6 +1491,7 @@ impl Application for Tablion {
                     MenuItem::Separator,
                     MenuItem::Command("file.open"),
                     MenuItem::Command("file.openTab"),
+                    MenuItem::Command("file.edit"),
                     MenuItem::Command("file.copyPath"),
                     MenuItem::Separator,
                     MenuItem::Command("archive.extractHere"),
@@ -1103,6 +1508,8 @@ impl Application for Tablion {
                     MenuItem::Separator,
                     MenuItem::Command("file.restore"),
                     MenuItem::Command("file.emptyTrash"),
+                    MenuItem::Separator,
+                    MenuItem::Command("file.properties"),
                     MenuItem::Separator,
                     MenuItem::Command("job.panel"),
                     MenuItem::Command("job.cancel"),
@@ -1136,6 +1543,7 @@ impl Application for Tablion {
                 MenuItem::Command("group.close"),
                 MenuItem::Separator,
                 MenuItem::Command("session.import"),
+                MenuItem::Command("session.export"),
             ],
         };
         let at = menus
@@ -1352,7 +1760,22 @@ impl Application for Tablion {
     }
 
     fn tick(&mut self, ctx: &egui::Context, cx: &mut Context<'_>) {
+        let options = crate::settings::Options::read(|key| cx.setting(key));
+        if options != self.options {
+            self.open_with.set_with_hidden(options.open_with_all);
+            if let Some(desk) = self.desk.as_mut() {
+                desk.set_options(&options);
+            }
+            self.options = options;
+        }
         let now = Instant::now();
+        if let Some(changed) = self.tools_changed {
+            if changed.elapsed() >= TOOLS_SAVE_AFTER {
+                self.save_tools();
+            } else {
+                ctx.request_repaint_after(TOOLS_SAVE_AFTER);
+            }
+        }
         if let Some(event) = self.sidebar.tick(ctx) {
             self.handle_side(vec![event], cx);
         }
@@ -1487,9 +1910,78 @@ impl Application for Tablion {
                     copy,
                 }),
                 Event::Message {
+                    message: Report::Properties { path, result },
+                    ..
+                } => {
+                    if let Some(desk) = self.desk.as_mut() {
+                        desk.properties_loaded(&path, result);
+                    }
+                }
+                Event::Message {
+                    message: Report::FileChosen { purpose, result },
+                    ..
+                } => match (purpose, result) {
+                    (_, Err(reason)) => {
+                        cx.message(tf("session.dialog_failed", &[("reason", &reason)]))
+                    }
+                    (_, Ok(None)) => {}
+                    (FilePurpose::ImportSession, Ok(Some(path))) => {
+                        if let Some(desk) = self.desk.as_mut() {
+                            let mut effects = Vec::new();
+                            desk.import_from(path, &mut effects);
+                            self.handle(effects, cx);
+                        }
+                    }
+                    (FilePurpose::ExportSession, Ok(Some(path))) => {
+                        if let Some(desk) = self.desk.as_mut() {
+                            let text = desk.export_text();
+                            self.write_export(path, text);
+                        }
+                    }
+                },
+                Event::Message {
+                    message: Report::LegacySetup(result),
+                    ..
+                } => match result {
+                    Ok(setup) => self.take_legacy(setup, cx),
+                    Err(reason) => cx.message(tf("data.legacy.failed", &[("reason", &reason)])),
+                },
+                Event::Message {
+                    message: Report::Exported(result),
+                    ..
+                } => match result {
+                    Ok(path) => cx.message(tf(
+                        "session.exported",
+                        &[("file", &path.display().to_string())],
+                    )),
+                    Err(reason) => cx.message(tf("session.export_failed", &[("reason", &reason)])),
+                },
+                Event::Message {
+                    message: Report::ResetDone(result),
+                    ..
+                } => match result {
+                    Ok(_) => cx.command("app.quit".to_owned()),
+                    Err(reason) => {
+                        // Saving has to work again: the window stays.
+                        self.reset_started = false;
+                        cx.message(tf("reset.failed", &[("reason", &reason)]));
+                    }
+                },
+                Event::Message {
+                    message: Report::DefaultApp(result),
+                    ..
+                } => match result {
+                    Ok(()) => cx.message(t("props.default_set").to_owned()),
+                    Err(reason) => cx.message(tf("props.default_failed", &[("reason", &reason)])),
+                },
+                Event::Message {
                     message: Report::ToolsAvailable(available),
                     ..
                 } => self.tools_available = Some(available),
+                Event::Message {
+                    message: Report::ProgramsLooked(installed),
+                    ..
+                } => self.programs.set_installed(installed),
                 Event::Message {
                     message: Report::ToolRan { capability, result },
                     ..
@@ -1581,12 +2073,15 @@ impl Application for Tablion {
         }
         // The window is closed and no frame waits for this: the last state is written here, so
         // that it is complete.
-        if let Some(SideEvent::Write { store, json }) = self.sidebar.final_write()
+        if !self.reset_started
+            && let Some(SideEvent::Write { store, json }) = self.sidebar.final_write()
             && let Err(e) = store.write(&json)
         {
             tracing::error!("the sidebar could not be saved: {e}");
         }
-        if let Some(Effect::Write { store, json }) = self.desk.as_mut().and_then(Desk::final_write)
+        if !self.reset_started
+            && let Some(Effect::Write { store, json }) =
+                self.desk.as_mut().and_then(Desk::final_write)
             && let Err(e) = store.write(&json)
         {
             tracing::error!("the groups could not be saved: {e}");

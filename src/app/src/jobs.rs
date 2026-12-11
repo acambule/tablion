@@ -14,8 +14,8 @@ use kit_app::{egui, t, tf};
 use kit_fileops::engine::{
     Command, ConflictPolicy, ConflictQuery, Engine, EntryInfo, EntryKind, ErrorKind, ErrorPolicy,
     Event, FailureChoice, FailureQuery, Identity, Interrupted, ItemStatus, JobId, Journal, OpError,
-    Operand, Operation, OperationRequest, Outcome, Phase, Progress, RawPath, Recovered, Report,
-    Resolution,
+    Operand, Operation, OperationRequest, Outcome, Phase, Progress, RawPath, Recovered, RenameItem,
+    Report, Resolution,
 };
 use kit_tasks::Wake;
 
@@ -99,6 +99,27 @@ fn request_of(action: &FileAction) -> (OperationRequest, Option<PathBuf>) {
                 source: operand(target),
                 new_name: RawPath::from(new_name.as_str()),
             }),
+            None,
+        ),
+        FileAction::SetMode { target, mode } => (
+            simple(Operation::SetMode {
+                target: operand(target),
+                mode: *mode,
+            }),
+            None,
+        ),
+        // All or none: the first problem ends the job and puts back what was renamed.
+        FileAction::RenameMany(items) => (
+            OperationRequest::new(Operation::RenameMany {
+                items: items
+                    .iter()
+                    .map(|(target, new_name)| RenameItem {
+                        source: operand(target),
+                        new_name: RawPath::from(new_name.as_str()),
+                    })
+                    .collect(),
+            })
+            .errors(ErrorPolicy::Abort),
             None,
         ),
         FileAction::Trash(targets) => (
@@ -236,7 +257,11 @@ impl Jobs {
         let (request, created) = request_of(&action);
         let quiet = matches!(
             action,
-            FileAction::Rename { .. } | FileAction::NewFolder { .. } | FileAction::NewFile { .. }
+            FileAction::Rename { .. }
+                | FileAction::RenameMany(_)
+                | FileAction::SetMode { .. }
+                | FileAction::NewFolder { .. }
+                | FileAction::NewFile { .. }
         );
         let cut = matches!(&action, FileAction::Paste { list, .. } if list.mode == Mode::Cut);
         let job = self.engine.submit(request);
@@ -839,6 +864,8 @@ fn operation_key(op: &Operation) -> &'static str {
         Operation::CreateDir { .. } => "job.new_folder",
         Operation::CreateSymlink { .. } | Operation::Link { .. } => "job.link",
         Operation::Rename { .. } => "job.rename",
+        Operation::RenameMany { .. } => "job.rename_many",
+        Operation::SetMode { .. } => "job.set_mode",
         Operation::Copy { .. } => "job.copy",
         Operation::Move { .. } => "job.move",
         Operation::Delete { .. } | Operation::Purge { .. } => "job.delete",

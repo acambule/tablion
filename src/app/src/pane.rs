@@ -33,6 +33,8 @@ pub enum PaneEvent {
     Command(&'static str),
     /// The pane is pinned and was asked to go elsewhere: the application opens a new tab there.
     NewTab(PathBuf),
+    /// A folder was clicked with the middle button: a new tab, behind or in front as set.
+    NewTabByMiddleClick(PathBuf),
     /// The user asks to change files.
     File(FileAction),
     /// The user asks of the clipboard.
@@ -40,8 +42,19 @@ pub enum PaneEvent {
     /// The context menu opened on these files: the application finds the programs for them and
     /// hands them back with `Pane::set_open_with`.
     OpenWithList(Vec<PathBuf>),
+    /// Open this file in the editor of the user.
+    Edit(PathBuf),
     /// Open these files with the program of this desktop file ID.
     OpenWith { app: String, paths: Vec<PathBuf> },
+    /// Rename these entries by a rule: the application asks for the rule and shows the result.
+    /// `existing` are the names in the folder of the pane.
+    /// Show the properties of this entry; `read_only` in the trash.
+    Properties { path: PathBuf, read_only: bool },
+    BatchRename {
+        folder: PathBuf,
+        targets: Vec<Target>,
+        existing: std::collections::HashSet<String>,
+    },
 }
 
 /// The context menu while it is open.
@@ -60,6 +73,8 @@ enum MenuLine {
     Separator,
     /// The submenu with the programs that open the files.
     OpenWith,
+    /// The submenu with the commands that pack the selection.
+    Compress,
 }
 
 /// How often a folder that cannot be watched is read again.
@@ -524,6 +539,12 @@ impl Pane {
         let selected = !self.selection().is_empty();
         match command {
             "nav.search" => Some(!trash),
+            // One entry, or the folder itself when nothing is selected (not in the trash).
+            "file.properties" => Some(match self.selection().len() {
+                0 => !trash,
+                1 => true,
+                _ => false,
+            }),
             c if tools::ARCHIVE.contains(&c) => {
                 let targets = self.targets();
                 let fits = if tools::extracts(c) {
@@ -541,11 +562,13 @@ impl Pane {
             "nav.trash" => Some(!trash),
             // The trash holds entries under the names it gave them: nothing to rename, nothing
             // to put into it, nothing to cut out of it (the info files would be left behind).
-            "file.rename" => Some(!trash && self.selection().len() == 1),
+            "file.rename" => Some(!trash && !self.selection().is_empty()),
             "file.duplicate" | "file.link" | "file.cut" => Some(!trash && selected),
             "file.newFolder" | "file.newFile" | "file.paste" => Some(!trash),
             "file.trash" | "file.delete" | "file.copy" | "file.open" => Some(selected),
             "file.openTab" => Some(!trash && self.targets().iter().any(|t| t.is_dir)),
+            // Text to edit: files only.
+            "file.edit" => Some(!trash && selected && self.targets().iter().all(|t| !t.is_dir)),
             "file.copyPath" => Some(!trash && selected),
             "file.restore" => Some(trash && selected),
             "file.emptyTrash" => Some(trash && self.can_empty_trash()),
@@ -598,7 +621,14 @@ impl Pane {
             self.search_command(command);
             return true;
         }
-        if matches!(command, "file.open" | "file.openTab" | "file.copyPath") {
+        if command == "file.properties" {
+            self.properties_command();
+            return true;
+        }
+        if matches!(
+            command,
+            "file.open" | "file.openTab" | "file.edit" | "file.copyPath"
+        ) {
             self.open_command(command);
             return true;
         }
@@ -753,6 +783,11 @@ impl Pane {
                     }
                 }
             }
+            "file.edit" if !self.is_trash() => {
+                for target in targets.into_iter().filter(|t| !t.is_dir) {
+                    self.events.push(PaneEvent::Edit(target.path));
+                }
+            }
             "file.openTab" if !self.is_trash() => {
                 for target in targets.into_iter().filter(|t| t.is_dir) {
                     self.events.push(PaneEvent::NewTab(target.path));
@@ -767,6 +802,21 @@ impl Pane {
             }
             _ => {}
         }
+    }
+
+    /// Asks for the properties of the selected entry, or of the folder if nothing is selected.
+    fn properties_command(&mut self) {
+        let targets = self.targets();
+        let trash = self.is_trash();
+        let path = match targets.as_slice() {
+            [one] => one.path.clone(),
+            [] if !trash => self.history.current().to_owned(),
+            _ => return,
+        };
+        self.events.push(PaneEvent::Properties {
+            path,
+            read_only: trash,
+        });
     }
 
     /// The commands of the trash: what is done to entries in it.
@@ -840,6 +890,21 @@ impl Pane {
         let folder = self.history.current().to_owned();
         let targets = self.targets();
         let action = match command {
+            // One entry gets a field for its name, several get the dialog with a rule.
+            "file.rename" if targets.len() > 1 => {
+                let existing = self
+                    .tree
+                    .rows_cached()
+                    .iter()
+                    .map(|r| r.label.clone())
+                    .collect();
+                self.events.push(PaneEvent::BatchRename {
+                    folder,
+                    targets,
+                    existing,
+                });
+                return true;
+            }
             "file.rename" => {
                 match self.view {
                     ViewMode::Details => self.table.begin_rename_selected(&self.tree),
@@ -1093,6 +1158,11 @@ impl Pane {
             match event {
                 TableEvent::Open(path) => out.push(PaneEvent::Open(path)),
                 TableEvent::Enter(path) => self.go(path),
+                // The trash has no folders to look into.
+                TableEvent::OpenInTab(path) if !self.is_trash() => {
+                    self.events.push(PaneEvent::NewTabByMiddleClick(path));
+                }
+                TableEvent::OpenInTab(_) => {}
                 TableEvent::Sorted(sort) => self.sort = sort,
                 TableEvent::Retry => self.refresh(),
                 TableEvent::Selected => {}
@@ -1288,7 +1358,7 @@ impl Pane {
 
     /// The lines of the context menu.
     fn menu_items(&self) -> Vec<MenuLine> {
-        use MenuLine::{Command as C, OpenWith, Separator as S};
+        use MenuLine::{Command as C, Compress, OpenWith, Separator as S};
         let on_entry = !self.selection().is_empty();
         let items: &[MenuLine] = match (self.is_trash(), on_entry) {
             (true, true) => &[
@@ -1299,11 +1369,13 @@ impl Pane {
                 C("file.delete"),
                 S,
                 C("file.emptyTrash"),
+                S,
+                C("file.properties"),
             ],
             (true, false) => &[C("file.emptyTrash"), S, C("view.refresh")],
             (false, true) => &[
                 C("file.open"),
-                C("file.openTab"),
+                C("file.edit"),
                 OpenWith,
                 S,
                 C("file.cut"),
@@ -1316,7 +1388,8 @@ impl Pane {
                 C("file.link"),
                 S,
                 C("file.trash"),
-                C("file.delete"),
+                S,
+                C("file.properties"),
             ],
             (false, false) => &[
                 C("file.newFolder"),
@@ -1326,6 +1399,8 @@ impl Pane {
                 S,
                 C("view.refresh"),
                 C("view.hidden"),
+                S,
+                C("file.properties"),
             ],
         };
         let mut lines = items.to_vec();
@@ -1340,9 +1415,10 @@ impl Pane {
                 tools::ARCHIVE
                     .iter()
                     .copied()
-                    .filter(|c| !tools::extracts(c) || self.enabled(c) == Some(true))
+                    .filter(|c| tools::extracts(c) && self.enabled(c) == Some(true))
                     .map(C),
             );
+            archive.push(Compress);
             lines.splice(at..at, archive);
         }
         lines
@@ -1394,6 +1470,26 @@ impl Pane {
                         if response.clicked() {
                             chosen = Some(command);
                         }
+                    }
+                    MenuLine::Compress => {
+                        let enabled = tools::ARCHIVE
+                            .iter()
+                            .any(|c| !tools::extracts(c) && self.menu_enabled(c));
+                        ui.add_enabled_ui(enabled, |ui| {
+                            ui.menu_button(t("file.compress"), |ui| {
+                                for command in tools::ARCHIVE
+                                    .iter()
+                                    .copied()
+                                    .filter(|c| !tools::extracts(c))
+                                {
+                                    let title = t(&format!("command.{command}")).to_owned();
+                                    if ui.button(title).clicked() {
+                                        chosen = Some(command);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
                     }
                     MenuLine::OpenWith => {
                         ui.menu_button(t("file.open_with"), |ui| match &apps {

@@ -443,3 +443,72 @@ fn a_key_context_of_the_application_enables_its_bindings() {
         assert_eq!(kit.dialog.is_some(), shows_about, "context: {has_context}");
     }
 }
+
+#[test]
+fn resetting_the_settings_restores_the_defaults_and_keeps_the_old_file() {
+    let dir = temp("reset");
+    let (mut app, ctx) = kit(Paths {
+        config: Some(dir.clone()),
+        data: None,
+    });
+    app.execute("app.toggleRibbon", &ctx);
+    app.set_setting("window.statusBar", false.into());
+    assert!(app.ribbon && !app.status_visible);
+    app.requests.push(crate::context::Request::ResetSettings);
+    app.apply_requests();
+    assert!(!app.ribbon && app.status_visible, "the window follows");
+    let now = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert!(!now.contains("\"window.navigation\": \"ribbon\""), "{now}");
+    let old = std::fs::read_to_string(dir.join("settings.json.bak")).unwrap();
+    assert!(old.contains("\"window.navigation\": \"ribbon\""), "{old}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[derive(Default)]
+struct WithPages {
+    drawn: std::rc::Rc<std::cell::Cell<(u32, u32)>>,
+}
+
+impl Application for WithPages {
+    fn catalogs(&self) -> Catalogs {
+        CATALOGS
+    }
+
+    fn settings_pages(&self) -> &'static [&'static str] {
+        &["tools"]
+    }
+
+    fn settings_page_ui(&mut self, page: &str, ui: &mut egui::Ui, _cx: &mut Context<'_>) {
+        assert_eq!(page, "tools");
+        ui.label("tools page");
+        let (p, a) = self.drawn.get();
+        self.drawn.set((p + 1, a));
+    }
+
+    fn about_ui(&mut self, ui: &mut egui::Ui, _cx: &mut Context<'_>) {
+        ui.label("about text");
+        let (p, a) = self.drawn.get();
+        self.drawn.set((p, a + 1));
+    }
+}
+
+#[test]
+fn the_application_can_add_a_page_to_the_settings_and_a_text_to_about() {
+    let drawn = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+    let app = WithPages {
+        drawn: drawn.clone(),
+    };
+    let mut kit = KitApp::new(IDENTITY, app, Paths::default());
+    let ctx = egui::Context::default();
+    kit.execute("app.about", &ctx);
+    testing::frame(&mut kit, &ctx);
+    assert_eq!(drawn.get(), (0, 1));
+    kit.execute("app.settings", &ctx);
+    testing::frame(&mut kit, &ctx);
+    assert_eq!(drawn.get().0, 0, "the page is drawn once it is chosen");
+    if let Some(crate::dialogs::Dialog::Settings { category, .. }) = &mut kit.dialog {
+        *category = Some("tools");
+    }
+    testing::frame(&mut kit, &ctx);
+    assert_eq!(drawn.get().0, 1);
+}

@@ -750,6 +750,12 @@ impl GridState {
                 }
             }
         }
+        if response.clicked_by(egui::PointerButton::Middle)
+            && let Some(p) = pointer.filter(|p| inside(*p))
+            && let Some(row) = hit(self, p).filter(|r| r.is_dir)
+        {
+            events.push(TableEvent::OpenInTab(row.path));
+        }
         if response.secondary_clicked()
             && let Some(p) = pointer.filter(|p| inside(*p))
         {
