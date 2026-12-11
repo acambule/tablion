@@ -913,6 +913,11 @@ impl Desk {
         self.focused().map(|(_, p)| p.summary())
     }
 
+    /// The selected entries of the focused pane, as the list showed them.
+    pub fn selected_targets(&self) -> Vec<crate::fileops::Target> {
+        self.focused().map(|(_, p)| p.targets()).unwrap_or_default()
+    }
+
     pub fn pane_enabled(&self, command: &str) -> Option<bool> {
         match self.focused() {
             Some((_, p)) => p.enabled(command),

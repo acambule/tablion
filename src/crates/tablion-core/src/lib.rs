@@ -8,6 +8,7 @@ mod places;
 pub mod search;
 mod state;
 mod store;
+pub mod tools;
 
 pub use clock::SaveClock;
 pub use places::{Entry, Group, Kind, LoadError, Places, PlacesStore, Target, UserDirs};
@@ -23,3 +24,5 @@ mod places_tests;
 mod search_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tools_tests;

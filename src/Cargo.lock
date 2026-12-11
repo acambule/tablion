@@ -1910,6 +1910,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kit-tools"
+version = "0.1.0"
+dependencies = [
+ "kit-session",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kit-volumes"
 version = "0.1.0"
 dependencies = [
@@ -3476,6 +3485,7 @@ name = "tablion-core"
 version = "0.1.0"
 dependencies = [
  "kit-session",
+ "kit-tools",
  "kit-workspaces",
  "serde",
  "serde_json",

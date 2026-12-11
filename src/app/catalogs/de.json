@@ -235,9 +235,7 @@
   "default.failed": "Tablion konnte nicht zum Standard-Dateimanager werden: {reason}",
   "command.nav.search": "Namen suchen",
   "search.hint": "Dateien und Ordner in diesem Ordner und darunter suchen (* und ? gehen)",
-  "search.start": "Suchen",
-  "search.stop": "Anhalten",
-  "search.close": "Suche schließen (Esc)",
+      "search.close": "Suche schließen (Esc)",
   "search.idle": "Name eintippen und Enter drücken.",
   "search.running": "Suche läuft … {count} Treffer",
   "search.cancelled": "Angehalten – {count} Treffer bis dahin",
@@ -247,5 +245,16 @@
   "search.limited": "nur die ersten {max} Treffer",
   "search.unreadable": "{count} Ordner nicht lesbar (Maus darauf für die Liste)",
   "search.open": "Öffnen",
-  "search.reveal": "Im Ordner anzeigen"
+  "search.reveal": "Im Ordner anzeigen",
+  "command.archive.extractHere": "Hier entpacken",
+  "command.archive.extractTo": "Entpacken nach …",
+  "command.archive.compress": "Packen …",
+  "command.archive.compressZip": "Als zip packen",
+  "command.archive.compressTarGz": "Als tar.gz packen",
+  "tools.done": "{tool} ist fertig: {what}.",
+  "tools.failed": "{tool} meldet einen Fehler bei „{what}“ (Code {code}).",
+  "tools.none": "Für „{what}“ ist kein Programm installiert (zum Beispiel Ark).",
+  "tools.missing": "Für „{what}“ ist {tool} gewählt, aber „{program}“ wurde nicht gefunden.",
+  "tools.bad_command": "Der Befehl für „{what}“ ist nicht brauchbar: {reason}",
+  "tools.not_started": "Das Programm für „{what}“ ließ sich nicht starten: {reason}"
 }

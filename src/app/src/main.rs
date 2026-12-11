@@ -27,7 +27,8 @@ fn main() -> kit_app::eframe::Result {
     let mut app = application::Tablion::new(None, loaded, store)
         .with_arguments(folders.clone())
         .with_places(places, dirs, places_store, may_save)
-        .with_journal(kit_settings::state_dir().map(|d| d.join("journal")));
+        .with_journal(kit_settings::state_dir().map(|d| d.join("journal")))
+        .with_tools(&saved_tools());
     // One copy only: a later start hands its folders over and ends. If that does not work, a
     // second window is better than none.
     match kit_instance::start(identity::IDENTITY.id, &folders, app.wake()) {
@@ -73,4 +74,15 @@ fn saved_places() -> (
     let store = tablion_core::PlacesStore::new(&data);
     let (places, may_save) = store.load();
     (places, dirs, Some(store), may_save)
+}
+
+/// What the user set up for the programs that do archives and the like. A file of a newer
+/// version or a damaged one is not replaced (it is read as the defaults, and kept).
+fn saved_tools() -> tablion_core::tools::Config {
+    let Some(dir) = kit_settings::config_dir() else {
+        return tablion_core::tools::Config::default();
+    };
+    tablion_core::tools::ConfigStore::new(dir.join("tools.json"))
+        .load()
+        .0
 }

@@ -1195,3 +1195,40 @@ fn the_search_command_shows_the_hits_and_keeps_the_files_safe() {
     testing::frame(&mut app, &ctx);
     assert!(app.application_mut().enabled_for_test("file.newFolder"));
 }
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+#[test]
+fn archive_functions_follow_the_selection() {
+    let dir = Temp::new("archives");
+    std::fs::write(dir.0.join("p.zip"), "z").expect("file");
+    std::fs::create_dir_all(dir.0.join("d.zip")).expect("folder");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["d.zip", "sub", "a.txt", "p.zip"]);
+    let enabled = |app: &mut KitApp<Tablion>, c: &str| app.application_mut().enabled_for_test(c);
+    let all = tablion_core::tools::ARCHIVE;
+    // Nothing selected: nothing to pack or unpack.
+    assert!(all.iter().all(|c| !enabled(&mut app, c)));
+    desk(&mut app).select_for_test(&["p.zip"]);
+    assert!(all.iter().all(|c| enabled(&mut app, c)));
+    // A text file can be packed, not unpacked; a folder is never an archive.
+    desk(&mut app).select_for_test(&["a.txt"]);
+    assert!(!enabled(&mut app, "archive.extractHere"));
+    assert!(enabled(&mut app, "archive.compressZip"));
+    desk(&mut app).select_for_test(&["d.zip"]);
+    assert!(!enabled(&mut app, "archive.extractTo"));
+    assert!(enabled(&mut app, "archive.compress"));
+    // The hits of a search are not the folder: no program gets what hides behind them.
+    desk(&mut app).select_for_test(&["p.zip"]);
+    assert_eq!(desk(&mut app).search_for_test("zip"), 2);
+    testing::frame(&mut app, &ctx);
+    assert!(all.iter().all(|c| !enabled(&mut app, c)));
+}

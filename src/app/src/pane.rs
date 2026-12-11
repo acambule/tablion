@@ -15,6 +15,7 @@ use kit_icons::{BUTTON, IconManager, icon_button};
 use kit_pathbar::{PathBar, PathBarEvent};
 use kit_tasks::Wake;
 use tablion_core::TabState;
+use tablion_core::tools;
 
 use crate::fileops::{ClipAction, FileAction, Target, is_temporary};
 use crate::openwith::AppChoice;
@@ -523,6 +524,17 @@ impl Pane {
         let selected = !self.selection().is_empty();
         match command {
             "nav.search" => Some(!trash),
+            c if tools::ARCHIVE.contains(&c) => {
+                let targets = self.targets();
+                let fits = if tools::extracts(c) {
+                    targets
+                        .iter()
+                        .all(|t| !t.is_dir && tools::is_archive_name(&t.name))
+                } else {
+                    true
+                };
+                Some(!trash && !targets.is_empty() && fits)
+            }
             "nav.back" => Some(self.can_back()),
             "nav.forward" => Some(self.can_forward()),
             "nav.up" => Some(self.can_up()),
@@ -1316,7 +1328,24 @@ impl Pane {
                 C("view.hidden"),
             ],
         };
-        items.to_vec()
+        let mut lines = items.to_vec();
+        // The archive lines follow the copy of the path: unpacking only for archives.
+        if !self.is_trash() && on_entry {
+            let at = lines
+                .iter()
+                .position(|l| *l == C("file.copyPath"))
+                .map_or(lines.len(), |i| i + 1);
+            let mut archive = vec![S];
+            archive.extend(
+                tools::ARCHIVE
+                    .iter()
+                    .copied()
+                    .filter(|c| !tools::extracts(c) || self.enabled(c) == Some(true))
+                    .map(C),
+            );
+            lines.splice(at..at, archive);
+        }
+        lines
     }
 
     /// Whether the menu may offer this command now (the pane's own rule, and for "Paste" what

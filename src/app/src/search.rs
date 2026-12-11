@@ -260,11 +260,13 @@ impl SearchView {
         let mut start = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let width = (ui.available_width() - 2.0 * (BUTTON + 70.0)).max(120.0);
+            let width = (ui.available_width() - BUTTON - ui.spacing().item_spacing.x).max(120.0);
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.text)
                     .hint_text(t("search.hint"))
-                    .desired_width(width),
+                    .desired_width(width)
+                    .min_size(vec2(width, BUTTON))
+                    .vertical_align(egui::Align::Center),
             );
             if std::mem::take(&mut self.focus_text) {
                 field.request_focus();
@@ -278,13 +280,6 @@ impl SearchView {
             if (field.has_focus() || field.lost_focus()) && ui.input(|i| i.key_pressed(Key::Escape))
             {
                 out.push(SearchEvent::Close);
-            }
-            if self.running() {
-                if ui.button(t("search.stop")).clicked() {
-                    self.cancel();
-                }
-            } else if ui.button(t("search.start")).clicked() {
-                start = true;
             }
             if icon_button(ui, icons, "tab.close", t("search.close"), true, false).clicked() {
                 out.push(SearchEvent::Close);

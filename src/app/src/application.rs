@@ -13,6 +13,7 @@ use kit_clipboard::{Clipboard, FileList, Mode};
 use kit_fileops::FsError;
 use kit_fs::Status;
 use kit_tasks::{Event, Outcome, Spec, Stop, Tasks};
+use tablion_core::tools::{self, Tools};
 use tablion_core::{Loaded, Places, PlacesStore, Store, UserDirs};
 
 use crate::desk::{Desk, Effect};
@@ -66,6 +67,11 @@ const COMMANDS: &[CommandDef] = &[
     CommandDef::new("file.newFolder", "files"),
     CommandDef::new("file.newFile", "files"),
     CommandDef::new("job.panel", "files"),
+    CommandDef::new("archive.extractHere", "files"),
+    CommandDef::new("archive.extractTo", "files"),
+    CommandDef::new("archive.compress", "files"),
+    CommandDef::new("archive.compressZip", "files"),
+    CommandDef::new("archive.compressTarGz", "files"),
     CommandDef::new("app.defaultManager", "files"),
     CommandDef::new("job.cancel", "files"),
     CommandDef::new("tab.new", "tabs"),
@@ -191,6 +197,13 @@ pub enum Report {
     Extracted,
     /// Whether Tablion is the program for folders now, or why not.
     DefaultManager(Result<(), String>),
+    /// Which functions of the archive group a program is installed for.
+    ToolsAvailable(std::collections::BTreeSet<String>),
+    /// A program ran for a function (or could not).
+    ToolRan {
+        capability: String,
+        result: Result<tools::Done, tools::ToolError>,
+    },
     /// The drives of the machine, when they differ from the last time.
     Volumes(Vec<kit_volumes::Volume>),
     /// The look at the drives is over; the next one may start.
@@ -250,6 +263,11 @@ pub struct Tablion {
     last_paste: Option<Instant>,
     /// The programs of the desktop that open files.
     open_with: OpenWith,
+    /// The programs that do archives for us, and what the user set up.
+    tools: Tools,
+    /// The functions that an installed program serves; `None` until the look at the system is
+    /// done (they count as available meanwhile).
+    tools_available: Option<std::collections::BTreeSet<String>>,
     /// What the other program was last told about a drop at the pointer.
     drop_accepted: Option<bool>,
     /// The socket for later starts of the program; none in tests.
@@ -311,6 +329,8 @@ impl Default for Tablion {
             clip_problem: None,
             last_paste: None,
             open_with: OpenWith::default(),
+            tools: Tools::new(&tablion_core::tools::Config::default()),
+            tools_available: None,
             drop_accepted: None,
             #[cfg(test)]
             trashes_for_test: None,
@@ -545,6 +565,12 @@ impl Tablion {
     #[cfg(test)]
     pub fn pane_folder(&self) -> Option<&std::path::Path> {
         self.desk.as_ref().and_then(Desk::folder)
+    }
+
+    /// What the user set up for the programs that do archives and the like.
+    pub fn with_tools(mut self, config: &tablion_core::tools::Config) -> Self {
+        self.tools = Tools::new(config);
+        self
     }
 
     /// Uses these programs for "Open with" instead of the ones of the system (tests).
@@ -822,6 +848,75 @@ impl Tablion {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    /// Looks on a task for the programs that serve the archive functions.
+    fn look_for_tools(&self) {
+        let tools = self.tools.clone();
+        self.tasks.spawn(Spec::lane("tools"), move |job| {
+            job.send(Report::ToolsAvailable(tools.available()));
+            Ok(())
+        });
+    }
+
+    /// Hands the selected files of the focused pane to the program for this function, on a task.
+    fn run_tool(&mut self, capability: &str) {
+        let Some(desk) = self.desk.as_ref() else {
+            return;
+        };
+        // What is selected now, as it was shown (R5); nothing selected, nothing done.
+        let paths: Vec<PathBuf> = desk
+            .selected_targets()
+            .into_iter()
+            .map(|t| t.path)
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let tools = self.tools.clone();
+        let capability = capability.to_owned();
+        self.tasks.spawn(Spec::lane("tools"), move |job| {
+            let result = tools.run(&capability, &[("files", tools::Value::Paths(paths))]);
+            job.send(Report::ToolRan { capability, result });
+            Ok(())
+        });
+    }
+
+    /// The words for what a program did or why it could not.
+    fn tool_message(capability: &str, result: Result<tools::Done, tools::ToolError>) -> String {
+        let what = t(&format!("command.{capability}")).to_owned();
+        match result {
+            Ok(done) if done.finished.success() => {
+                tf("tools.done", &[("tool", &done.provider), ("what", &what)])
+            }
+            Ok(done) => {
+                let code = done
+                    .finished
+                    .code
+                    .map_or_else(|| "–".to_owned(), |c| c.to_string());
+                let mut text = tf(
+                    "tools.failed",
+                    &[("tool", &done.provider), ("what", &what), ("code", &code)],
+                );
+                if !done.finished.stderr.is_empty() {
+                    text = format!("{text} {}", first_line(&done.finished.stderr));
+                }
+                text
+            }
+            Err(tools::ToolError::NoProvider) => tf("tools.none", &[("what", &what)]),
+            Err(tools::ToolError::NotInstalled { provider, program }) => tf(
+                "tools.missing",
+                &[("what", &what), ("tool", &provider), ("program", &program)],
+            ),
+            Err(tools::ToolError::Template(e)) => tf(
+                "tools.bad_command",
+                &[("what", &what), ("reason", &e.to_string())],
+            ),
+            Err(tools::ToolError::Run(e)) => tf(
+                "tools.not_started",
+                &[("what", &what), ("reason", &e.to_string())],
+            ),
+        }
+    }
+
     /// Makes Tablion the program for folders, on a task: files are read and written.
     fn make_default_manager(&self) {
         let open_with = self.open_with.clone();
@@ -994,6 +1089,12 @@ impl Application for Tablion {
                     MenuItem::Command("file.openTab"),
                     MenuItem::Command("file.copyPath"),
                     MenuItem::Separator,
+                    MenuItem::Command("archive.extractHere"),
+                    MenuItem::Command("archive.extractTo"),
+                    MenuItem::Command("archive.compress"),
+                    MenuItem::Command("archive.compressZip"),
+                    MenuItem::Command("archive.compressTarGz"),
+                    MenuItem::Separator,
                     MenuItem::Command("file.rename"),
                     MenuItem::Command("file.duplicate"),
                     MenuItem::Command("file.link"),
@@ -1098,6 +1199,13 @@ impl Application for Tablion {
             let here = desk.pane_enabled(command).unwrap_or(true);
             return Some(here && self.clipboard.as_ref().is_some_and(Clipboard::has_files));
         }
+        if tools::ARCHIVE.contains(&command) {
+            let served = self
+                .tools_available
+                .as_ref()
+                .is_none_or(|available| available.contains(command));
+            return Some(served && desk.pane_enabled(command).unwrap_or(false));
+        }
         if PANE_COMMANDS.contains(&command) {
             return Some(desk.pane_enabled(command).unwrap_or(true));
         }
@@ -1117,6 +1225,10 @@ impl Application for Tablion {
         }
         if command == "app.defaultManager" {
             self.make_default_manager();
+            return true;
+        }
+        if tools::ARCHIVE.contains(&command) {
+            self.run_tool(command);
             return true;
         }
         if command == "job.panel" {
@@ -1233,6 +1345,7 @@ impl Application for Tablion {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let _ = self.window.set(cc.egui_ctx.clone());
         self.watch_volumes = true;
+        self.look_for_tools();
         if self.clipboard.is_none() {
             self.connect_clipboard(cc);
         }
@@ -1374,6 +1487,14 @@ impl Application for Tablion {
                     copy,
                 }),
                 Event::Message {
+                    message: Report::ToolsAvailable(available),
+                    ..
+                } => self.tools_available = Some(available),
+                Event::Message {
+                    message: Report::ToolRan { capability, result },
+                    ..
+                } => cx.message(Self::tool_message(&capability, result)),
+                Event::Message {
                     message: Report::Volumes(volumes),
                     ..
                 } => self.sidebar.set_volumes(volumes),
@@ -1485,4 +1606,9 @@ fn clip_error_text(error: &kit_clipboard::Error) -> String {
         Error::Io(detail) => tf("clip.error.io", &[("detail", detail)]),
         Error::Gone => t("clip.error.gone").to_owned(),
     }
+}
+
+/// The first line of what a program said, for a message in the status bar.
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default().trim()
 }

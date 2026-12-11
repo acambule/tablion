@@ -235,9 +235,7 @@
   "default.failed": "Tablion could not be made the default file manager: {reason}",
   "command.nav.search": "Search Names",
   "search.hint": "Search files and folders in this folder and below (* and ? work)",
-  "search.start": "Search",
-  "search.stop": "Stop",
-  "search.close": "Close search (Esc)",
+      "search.close": "Close search (Esc)",
   "search.idle": "Type a name and press Enter.",
   "search.running": "Searching … {count} hits",
   "search.cancelled": "Stopped – {count} hits so far",
@@ -247,5 +245,16 @@
   "search.limited": "only the first {max} hits",
   "search.unreadable": "{count} folders not readable (hover for the list)",
   "search.open": "Open",
-  "search.reveal": "Show in Folder"
+  "search.reveal": "Show in Folder",
+  "command.archive.extractHere": "Extract Here",
+  "command.archive.extractTo": "Extract To…",
+  "command.archive.compress": "Compress…",
+  "command.archive.compressZip": "Compress as zip",
+  "command.archive.compressTarGz": "Compress as tar.gz",
+  "tools.done": "{tool} is done: {what}.",
+  "tools.failed": "{tool} reports an error for “{what}” (code {code}).",
+  "tools.none": "No program is installed for “{what}” (Ark, for example).",
+  "tools.missing": "{tool} is chosen for “{what}”, but “{program}” was not found.",
+  "tools.bad_command": "The command for “{what}” cannot be used: {reason}",
+  "tools.not_started": "The program for “{what}” did not start: {reason}"
 }
