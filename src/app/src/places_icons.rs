@@ -1,27 +1,44 @@
-//! The icons of the sidebar: drawings of our own, 16 points, tinted when drawn.
+//! The icons of the sidebar: a pack of drawings of our own (16 points, tinted when drawn) and the
+//! mapping that says which function of Tablion each stands for.
 
-pub const ICONS: &[(&str, &str)] = &[
-    ("place.cloud", include_str!("../icons/cloud.svg")),
-    ("place.code", include_str!("../icons/code.svg")),
-    ("place.desktop", include_str!("../icons/desktop.svg")),
-    ("place.documents", include_str!("../icons/documents.svg")),
-    ("place.downloads", include_str!("../icons/downloads.svg")),
-    ("place.drive", include_str!("../icons/drive.svg")),
-    ("place.home", include_str!("../icons/home.svg")),
-    ("place.music", include_str!("../icons/music.svg")),
-    ("place.pictures", include_str!("../icons/pictures.svg")),
-    ("place.star", include_str!("../icons/star.svg")),
-    ("place.usb", include_str!("../icons/usb.svg")),
-    ("place.videos", include_str!("../icons/videos.svg")),
-];
+use kit_app::IconPack;
+
+pub const PACKS: &[IconPack] = &[(
+    "tablion",
+    &[
+        ("cloud", include_str!("../icons/cloud.svg")),
+        ("code", include_str!("../icons/code.svg")),
+        ("desktop", include_str!("../icons/desktop.svg")),
+        ("documents", include_str!("../icons/documents.svg")),
+        ("downloads", include_str!("../icons/downloads.svg")),
+        ("drive", include_str!("../icons/drive.svg")),
+        ("home", include_str!("../icons/home.svg")),
+        ("music", include_str!("../icons/music.svg")),
+        ("pictures", include_str!("../icons/pictures.svg")),
+        ("star", include_str!("../icons/star.svg")),
+        ("usb", include_str!("../icons/usb.svg")),
+        ("videos", include_str!("../icons/videos.svg")),
+    ],
+)];
+
+pub const MAPPING: &str = include_str!("../icons/mapping.jsonc");
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn every_icon_draws() {
-        for (name, svg) in super::ICONS {
-            let raster = kit_icons::render(svg, 32).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(raster.rgba.iter().any(|p| *p != 0), "{name} draws nothing");
+    fn every_function_of_the_mapping_has_an_icon_that_draws() {
+        for &(pack, icons) in super::PACKS {
+            kit_icons::register_pack(pack, icons);
+        }
+        let problems = kit_icons::register_mapping(super::MAPPING).expect("a mapping file");
+        assert_eq!(problems, Vec::<String>::new());
+        for &(_, icons) in super::PACKS {
+            for (name, _) in icons {
+                let function = format!("place.{name}");
+                let svg = kit_icons::svg(&function).unwrap_or_else(|| panic!("{function}"));
+                let raster = kit_icons::render(svg, 32).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert!(raster.rgba.iter().any(|p| *p != 0), "{name} draws nothing");
+            }
         }
     }
 }

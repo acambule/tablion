@@ -47,6 +47,9 @@ pub struct PanelSpec {
     pub container: Container,
 }
 
+/// A pack of icons: its name and the SVG sources by the names of the icons.
+pub type IconPack = (&'static str, &'static [(&'static str, &'static str)]);
+
 /// How the window of an application offers its commands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Navigation {
@@ -258,6 +261,17 @@ pub trait Application {
     /// start-up; see `kit_icons::register`.
     fn icons(&self) -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+
+    /// Icon packs of the application: the name of each and its SVG sources by icon name.
+    fn icon_packs(&self) -> &'static [IconPack] {
+        &[]
+    }
+
+    /// The mapping of the application (the content of a mapping file, see `kit_icons`): which
+    /// icon its own functions have, and where it points those of the kit elsewhere.
+    fn icon_mapping(&self) -> Option<&'static str> {
+        None
     }
 
     /// Buttons of the application in the action bar of the "about" dialog, left of the close

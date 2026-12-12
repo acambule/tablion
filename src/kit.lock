@@ -1,6 +1,6 @@
 # The crates in kit/ as they were copied from the crate library: name, version,
 # fingerprint. Written by `cargo xtask`; do not edit.
-kit-app 0.15.0 b29987eed7542d70
+kit-app 0.16.0 982c50309fb406d8
 kit-clipboard 0.2.0 6d7de25f9f23513f
 kit-commands 0.1.0 9d3a6e4256c54a6b
 kit-dnd 0.1.1 2926ccae1e067c98
@@ -11,7 +11,7 @@ kit-fileview 0.14.5 49d651d98a3951d8
 kit-fs 0.10.0 15d8a04cb327146e
 kit-i18n 0.1.0 7b97203b6403e04a
 kit-iconpicker 0.1.0 be55c88a882ff2df
-kit-icons 0.8.0 6cdedecd2fa082da
+kit-icons 0.9.0 7f3b3053b298f9b7
 kit-instance 0.1.0 83ae19ccd552de78
 kit-jsonc 0.1.0 fc1600962b257396
 kit-keymap 0.1.0 baec0f5d8943566a

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 
-use crate::{ICONS, registered, render, svg};
+use crate::{names, render, svg};
 
 /// Hands out white/alpha icon textures, rendered once per (icon, pixel size).
 #[derive(Default)]
@@ -21,13 +21,9 @@ impl IconManager {
         svg(name).is_some()
     }
 
-    /// All logical names, sorted and unique, the application's own included.
+    /// All functions that have an icon, sorted, the application's own included.
     pub fn names(&self) -> Vec<&'static str> {
-        let mut names: Vec<&'static str> = ICONS.iter().map(|(n, _)| *n).collect();
-        names.extend(registered());
-        names.sort_unstable();
-        names.dedup();
-        names
+        names()
     }
 
     /// Number of rasterizations performed so far (cache misses).

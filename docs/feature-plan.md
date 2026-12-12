@@ -271,6 +271,8 @@ Reihenfolge:
 3. Zuordnungs-Editor in den Einstellungen
 4. Herunterladen
 
+**Stand (12.12.2026), Teil 1 (Zuordnung als Konfiguration):** `kit-icons` kennt Pakete und Zuordnungen. Mitgeliefert sind die Pakete `codicons` und `kit` (eigene Zeichnungen) mit `mapping.jsonc`; Tablion liefert das Paket `tablion` (Seitenleiste) mit eigener Zuordnung (`app/icons/mapping.jsonc`). Reihenfolge: `~/.config/tablion/icons.jsonc` des Nutzers vor der Zuordnung der Anwendung vor der des Kits; nennt ein Eintrag ein Icon, das es nicht gibt, gilt die Ebene darunter, und die Meldung steht im Log. Sichtbar ändert sich nichts, außer dass „Sortieren nach“ und „Spalten“ jetzt Icons haben. Die Zuordnung des Nutzers wird beim Start gelesen. Kit: `kit-icons` 0.9, `kit-app` 0.16.
+
 ### Nicht im Umfang: Remote
 
 OneDrive, Remote-Clouds, Dateizuordnungen für Remote-Dateien und die Office-Web-Bearbeitung werden vorerst weder gebaut noch vorbereitet. `Location` bleibt ein Enum, damit sich der Bereich später ergänzen lässt. Eingebundene Netzlaufwerke (NFS, SMB, FUSE) sind normale lokale Pfade und bleiben unterstützt.

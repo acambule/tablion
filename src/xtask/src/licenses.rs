@@ -196,7 +196,11 @@ fn normalize(text: &str) -> String {
 
 /// The icons of the application and the texts that go with them.
 fn assets(root: &Path) -> Result<String, String> {
-    let folder = root.join("kit").join("kit-icons").join("builtin");
+    let folder = root
+        .join("kit")
+        .join("kit-icons")
+        .join("packs")
+        .join("codicons");
     let read = |name: &str| {
         std::fs::read_to_string(folder.join(name))
             .map(|t| normalize(&t))

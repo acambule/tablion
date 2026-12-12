@@ -101,6 +101,15 @@ fn prepare(identity: Identity, app: &dyn Application, modules: &[Box<dyn Module>
         }
     }
     kit_icons::register(app.icons());
+    for &(pack, icons) in app.icon_packs() {
+        kit_icons::register_pack(pack, icons);
+    }
+    if let Some(mapping) = app.icon_mapping() {
+        match kit_icons::register_mapping(mapping) {
+            Ok(problems) => problems.iter().for_each(|p| tracing::warn!("icons: {p}")),
+            Err(e) => tracing::warn!("icons: the mapping of the application: {e}"),
+        }
+    }
     kit_settings::register_settings(app.settings());
     if let Some(json) = app.keybindings() {
         Keymap::register_defaults(json);
@@ -126,6 +135,17 @@ fn passthrough(keymap: &Keymap, commands: &[&str]) -> Keymap {
 
 /// The built-in key map, the chosen keyboard layout on top of it and the user's
 /// `keybindings.json` on top of that.
+/// The icons the user chose for functions, in `<config>/icons.jsonc`; no file, no choice.
+fn load_icon_mapping(config: Option<&std::path::Path>) {
+    let text = config.and_then(|dir| std::fs::read_to_string(dir.join("icons.jsonc")).ok());
+    match kit_icons::set_user_mapping(text.as_deref()) {
+        Ok(problems) => problems
+            .iter()
+            .for_each(|p| tracing::warn!("icons.jsonc: {p}")),
+        Err(e) => tracing::warn!("icons.jsonc: {e}"),
+    }
+}
+
 fn load_keymap(config: Option<&std::path::Path>, layout: &str) -> &'static Keymap {
     let mut layouts = builtin_layouts();
     if let Some(dir) = config {
@@ -284,6 +304,7 @@ impl<A: Application> KitApp<A> {
         app.menus(&mut menus);
         let mut ribbon_def = default_ribbon();
         app.ribbon(&mut ribbon_def);
+        load_icon_mapping(paths.config.as_deref());
         let burger = app
             .burger_menu()
             .into_iter()

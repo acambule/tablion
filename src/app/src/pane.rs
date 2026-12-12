@@ -1186,7 +1186,7 @@ impl Pane {
                     }
                 }
                 ui.separator();
-                kit_app::sub_menu(ui, None, t("pane.sort"), |ui| {
+                kit_app::sub_menu(ui, Some("view.sort"), t("pane.sort"), |ui| {
                     for (key, command) in [
                         (SortKey::Name, "view.sortName"),
                         (SortKey::Size, "view.sortSize"),
@@ -1214,7 +1214,7 @@ impl Pane {
                     }
                 });
                 ui.add_enabled_ui(view == ViewMode::Details, |ui| {
-                    kit_app::sub_menu(ui, None, t("pane.columns"), |ui| {
+                    kit_app::sub_menu(ui, Some("view.columns"), t("pane.columns"), |ui| {
                         for (column, command) in [
                             (Column::Size, "view.columnSize"),
                             (Column::Kind, "view.columnKind"),

@@ -4,7 +4,7 @@ Die [Lizenz von Tablion](../LICENSE) (EUPL-1.2) gilt nicht für die hier genannt
 
 ## Symbole
 
-Die Symbole in `kit/kit-icons/builtin/` stammen überwiegend aus [Codicons](https://github.com/microsoft/vscode-codicons), Copyright (c) Microsoft Corporation. Symbole: [CC BY 4.0](kit/kit-icons/builtin/LICENSE), Code: [MIT](kit/kit-icons/builtin/LICENSE-CODE). Welche Symbole eigene Zeichnungen sind, steht in [kit/kit-icons/builtin/README.md](kit/kit-icons/builtin/README.md).
+Die Symbole in `kit/kit-icons/packs/codicons/` stammen überwiegend aus [Codicons](https://github.com/microsoft/vscode-codicons), Copyright (c) Microsoft Corporation. Symbole: [CC BY 4.0](kit/kit-icons/packs/codicons/LICENSE), Code: [MIT](kit/kit-icons/packs/codicons/LICENSE-CODE). Welche Symbole eigene Zeichnungen sind, steht in [kit/kit-icons/packs/README.md](kit/kit-icons/packs/README.md).
 
 ## Schriften
 

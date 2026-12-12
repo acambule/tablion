@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use kit_app::menu::{Menu, MenuItem};
 use kit_app::{
-    Application, Catalogs, CommandDef, Context, Navigation, StatusItem, StatusItems, StatusSide,
-    View, eframe, egui, t, tf,
+    Application, Catalogs, CommandDef, Context, IconPack, Navigation, StatusItem, StatusItems,
+    StatusSide, View, eframe, egui, t, tf,
 };
 use kit_clipboard::{Clipboard, FileList, Mode};
 use kit_fileops::FsError;
@@ -1694,8 +1694,12 @@ impl Application for Tablion {
         self.handle_side(events, cx);
     }
 
-    fn icons(&self) -> &'static [(&'static str, &'static str)] {
-        crate::places_icons::ICONS
+    fn icon_packs(&self) -> &'static [IconPack] {
+        crate::places_icons::PACKS
+    }
+
+    fn icon_mapping(&self) -> Option<&'static str> {
+        Some(crate::places_icons::MAPPING)
     }
 
     fn owns_center(&self) -> bool {

@@ -1,8 +1,13 @@
-use crate::{ICONS, IconManager, render, svg};
+use crate::{IconManager, names, render, svg};
 
 #[test]
 fn every_name_renders_non_blank_white() {
-    for (name, source) in ICONS {
+    for name in names() {
+        // What other tests register is not meant to be drawn.
+        if name.starts_with("test.") {
+            continue;
+        }
+        let source = svg(name).expect("an icon");
         assert!(source.contains("<svg"), "{name}: not an SVG");
         for points in [16.0_f32, 24.0] {
             for ppp in [1.0_f32, 2.0] {
@@ -98,11 +103,6 @@ fn cache_avoids_rerendering() {
 }
 
 #[test]
-fn builtin_table_is_sorted() {
-    assert!(ICONS.windows(2).all(|w| w[0].0 < w[1].0));
-}
-
-#[test]
 fn an_application_can_add_icons() {
     let square = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#;
     assert_eq!(svg("test.own"), None);
@@ -113,11 +113,17 @@ fn an_application_can_add_icons() {
     // The same name again replaces the source and does not add a second entry.
     crate::register(&[("test.own", "<svg/>")]);
     assert_eq!(svg("test.own"), Some("<svg/>"));
-    assert_eq!(
-        crate::registered()
-            .iter()
-            .filter(|n| **n == "test.own")
-            .count(),
-        1
-    );
+    assert_eq!(names().iter().filter(|n| **n == "test.own").count(), 1);
+}
+
+#[test]
+fn an_application_adds_a_pack_and_says_what_it_is_for() {
+    crate::register_pack("test-pack", &[("square", "<svg/>")]);
+    let problems = crate::register_mapping(
+        "{ \"test.square\": \"test-pack:square\", \"test.none\": \"test-pack:no\" }",
+    )
+    .expect("a mapping");
+    assert_eq!(problems.len(), 1);
+    assert_eq!(svg("test.square"), Some("<svg/>"));
+    assert_eq!(svg("test.none"), None);
 }

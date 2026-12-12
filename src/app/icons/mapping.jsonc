@@ -1,0 +1,16 @@
+// The icons of the functions of Tablion, as "pack:icon" (see kit_icons). The functions of the kit
+// have their mapping there.
+{
+  "place.cloud": "tablion:cloud",
+  "place.code": "tablion:code",
+  "place.desktop": "tablion:desktop",
+  "place.documents": "tablion:documents",
+  "place.downloads": "tablion:downloads",
+  "place.drive": "tablion:drive",
+  "place.home": "tablion:home",
+  "place.music": "tablion:music",
+  "place.pictures": "tablion:pictures",
+  "place.star": "tablion:star",
+  "place.usb": "tablion:usb",
+  "place.videos": "tablion:videos",
+}
