@@ -244,3 +244,15 @@ fn what_the_user_set_for_a_drive_survives_a_restart_and_an_unplugged_drive() {
         "the hidden one waits out of sight"
     );
 }
+
+#[test]
+fn the_icon_of_a_heading_is_saved_only_when_the_user_chose_one() {
+    let mut places = Places::default();
+    let plain = places.to_json();
+    places.set_group_icon(Kind::Drives, Some("place.home"));
+    let back = Places::from_json(&places.to_json()).unwrap();
+    let drives = back.groups().iter().find(|g| g.kind == Kind::Drives);
+    assert_eq!(drives.map(Group::icon_name), Some("place.home"));
+    places.set_group_icon(Kind::Drives, None);
+    assert_eq!(places.to_json(), plain);
+}

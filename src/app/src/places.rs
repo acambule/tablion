@@ -18,7 +18,8 @@ const SAVE_AFTER: Duration = Duration::from_millis(600);
 /// The smallest height of a row; with larger fonts the rows grow.
 const ROW: f32 = 24.0;
 const ICON: f32 = 16.0;
-const INDENT: f32 = 14.0;
+/// Where the icons of the entries begin: below the icon of their heading.
+const INDENT: f32 = 20.0;
 
 fn row_height(ui: &Ui) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Body) + 6.0).max(ROW)
@@ -48,12 +49,13 @@ enum Action {
     Toggle(Kind),
     Rename(u64, String),
     BeginRename(u64),
-    /// Open the dialog for the icon of an entry, with the one it has.
-    ChooseIcon(u64, String),
-    ResetIcon(u64),
+    /// Open the dialog for the icon of an entry or a heading, with the one it has.
+    ChooseIcon(Picked, String),
+    ResetIcon(Picked),
     Hide(u64),
     Show(u64),
     HideGroup(Kind),
+    ShowGroup(Kind),
     ShowAll,
     Remove(u64),
     AddFolder(PathBuf),
@@ -69,6 +71,13 @@ enum Action {
         kind: Kind,
         index: usize,
     },
+}
+
+/// What an icon is chosen for.
+#[derive(Clone, Copy)]
+enum Picked {
+    Entry(u64),
+    Group(Kind),
 }
 
 struct Renaming {
@@ -95,8 +104,8 @@ pub struct Sidebar {
     /// The entry that is dragged to another place in the list.
     dragging: Option<u64>,
     icons: IconManager,
-    /// The entry whose icon is being chosen.
-    picking: Option<(u64, Box<IconPicker>)>,
+    /// The entry or heading whose icon is being chosen.
+    picking: Option<(Picked, Box<IconPicker>)>,
     volumes: Vec<Volume>,
 }
 
@@ -185,19 +194,26 @@ impl Sidebar {
         }
     }
 
-    /// Draws the dialog for the icon of an entry, if it is open.
+    fn set_icon(&mut self, of: Picked, icon: Option<&str>) {
+        match of {
+            Picked::Entry(id) => self.places.set_icon(id, icon),
+            Picked::Group(kind) => self.places.set_group_icon(kind, icon),
+        }
+    }
+
+    /// Draws the dialog for an icon, if it is open.
     pub fn overlay(&mut self, ctx: &egui::Context) {
-        let Some((id, mut picker)) = self.picking.take() else {
+        let Some((of, mut picker)) = self.picking.take() else {
             return;
         };
         match picker.show(ctx) {
             Some(Outcome::Chosen(icon)) => {
                 let icon = Some(icon.as_str()).filter(|i| !i.is_empty());
-                self.places.set_icon(id, icon);
+                self.set_icon(of, icon);
                 self.mark_changed();
             }
             Some(Outcome::Cancelled) => {}
-            None => self.picking = Some((id, picker)),
+            None => self.picking = Some((of, picker)),
         }
     }
 
@@ -263,9 +279,7 @@ impl Sidebar {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for group in groups.iter().filter(|g| !g.hidden) {
-                    if group.kind == Kind::Drives
-                        && group.entries.iter().all(|e| e.hidden || e.absent)
-                    {
+                    if group.kind == Kind::Drives && group.entries.iter().all(|e| e.absent) {
                         continue;
                     }
                     let header = self.header(ui, group, current, &mut actions);
@@ -333,7 +347,8 @@ impl Sidebar {
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), row_height(ui)), Sense::click());
         let visuals = ui.visuals();
-        let color = visuals.weak_text_color();
+        let color = visuals.strong_text_color();
+        let weak = visuals.weak_text_color();
         let chevron = if group.expanded {
             "tree.chevronDown"
         } else {
@@ -345,18 +360,26 @@ impl Sidebar {
             chevron,
             Pos2::new(rect.left() + 10.0, rect.center().y),
             12.0,
+            weak,
+        );
+        let centre = Pos2::new(rect.left() + INDENT + ICON / 2.0, rect.center().y);
+        kit_iconpicker::paint(
+            ui,
+            group.icon_name(),
+            Rect::from_center_size(centre, vec2(ICON, ICON)),
             color,
         );
         ui.painter().text(
-            Pos2::new(rect.left() + 22.0, rect.center().y),
+            Pos2::new(rect.left() + INDENT + ICON + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
-            t(group.kind.name_key()).to_uppercase(),
-            egui::TextStyle::Small.resolve(ui.style()),
+            t(group.kind.name_key()),
+            egui::TextStyle::Body.resolve(ui.style()),
             color,
         );
         if response.clicked() {
             actions.push(Action::Toggle(group.kind));
         }
+        self.shown_menu(ui, rect, group, actions);
         let hidden: Vec<&Entry> = group
             .entries
             .iter()
@@ -375,6 +398,17 @@ impl Sidebar {
                     ui.close();
                 }
             }
+            if ui.button(t("places.icon")).clicked() {
+                actions.push(Action::ChooseIcon(
+                    Picked::Group(group.kind),
+                    group.icon_name().to_owned(),
+                ));
+                ui.close();
+            }
+            if group.icon.is_some() && ui.button(t("places.icon_reset")).clicked() {
+                actions.push(Action::ResetIcon(Picked::Group(group.kind)));
+                ui.close();
+            }
             if !hidden.is_empty() {
                 ui.menu_button(t("places.hidden_entries"), |ui| {
                     for entry in &hidden {
@@ -391,6 +425,94 @@ impl Sidebar {
             }
         });
         rect
+    }
+
+    /// The button at the right of a heading: which entries of the group are shown.
+    fn shown_menu(&mut self, ui: &mut Ui, header: Rect, group: &Group, actions: &mut Vec<Action>) {
+        let entries: Vec<&Entry> = group
+            .entries
+            .iter()
+            .filter(|e| !e.absent && !e.is_separator())
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        let rect = Rect::from_center_size(
+            Pos2::new(header.right() - 12.0, header.center().y),
+            vec2(20.0, 20.0),
+        );
+        // Over the heading, which is why it comes after it: a click here does not fold.
+        let button = ui.interact(rect, ui.id().with(("shown", group.id)), Sense::click());
+        let visuals = ui.visuals();
+        let color = if button.hovered() {
+            ui.painter()
+                .rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+            visuals.strong_text_color()
+        } else {
+            visuals.weak_text_color()
+        };
+        paint_icon(
+            ui,
+            &mut self.icons,
+            "activity.settings",
+            rect.center(),
+            14.0,
+            color,
+        );
+        let tip = t("places.group_options");
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+        let button = button.on_hover_text(tip);
+        let hidden_groups: Vec<Kind> = self
+            .places
+            .groups()
+            .iter()
+            .filter(|g| g.hidden)
+            .map(|g| g.kind)
+            .collect();
+        egui::Popup::menu(&button)
+            .style(kit_app::menu_style)
+            // It stays open while entries are switched on and off.
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(180.0);
+                let all = entries.iter().all(|e| !e.hidden);
+                let label = if all {
+                    t("places.hide_all")
+                } else {
+                    t("places.show_group_all")
+                };
+                let icon = Some("view.hidden");
+                if ui.add(kit_app::menu_button_of(ui, icon, label)).clicked() {
+                    for entry in &entries {
+                        actions.push(if all {
+                            Action::Hide(entry.id)
+                        } else {
+                            Action::Show(entry.id)
+                        });
+                    }
+                }
+                ui.separator();
+                for entry in &entries {
+                    let mut shown = !entry.hidden;
+                    if ui.checkbox(&mut shown, self.name_of(entry)).changed() {
+                        actions.push(if shown {
+                            Action::Show(entry.id)
+                        } else {
+                            Action::Hide(entry.id)
+                        });
+                    }
+                }
+                if !hidden_groups.is_empty() {
+                    ui.separator();
+                }
+                for kind in hidden_groups {
+                    let label = tf("places.show_one_group", &[("name", t(kind.name_key()))]);
+                    if ui.button(label).clicked() {
+                        actions.push(Action::ShowGroup(kind));
+                        ui.close();
+                    }
+                }
+            });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -611,11 +733,14 @@ impl Sidebar {
                 ui.close();
             }
             if ui.button(t("places.icon")).clicked() {
-                actions.push(Action::ChooseIcon(entry.id, entry.icon_name().to_owned()));
+                actions.push(Action::ChooseIcon(
+                    Picked::Entry(entry.id),
+                    entry.icon_name().to_owned(),
+                ));
                 ui.close();
             }
             if entry.icon.is_some() && ui.button(t("places.icon_reset")).clicked() {
-                actions.push(Action::ResetIcon(entry.id));
+                actions.push(Action::ResetIcon(Picked::Entry(entry.id)));
                 ui.close();
             }
             if let Some(volume) = &volume {
@@ -803,14 +928,14 @@ impl Sidebar {
                         changed = true;
                     }
                 }
-                Action::ChooseIcon(id, icon) => {
+                Action::ChooseIcon(of, icon) => {
                     let picker = IconPicker::new(icon)
                         .own_folder("tablion")
                         .reset_label(t("places.icon_reset"));
-                    self.picking = Some((id, Box::new(picker)));
+                    self.picking = Some((of, Box::new(picker)));
                 }
-                Action::ResetIcon(id) => {
-                    self.places.set_icon(id, None);
+                Action::ResetIcon(of) => {
+                    self.set_icon(of, None);
                     changed = true;
                 }
                 Action::Hide(id) => {
@@ -823,6 +948,10 @@ impl Sidebar {
                 }
                 Action::HideGroup(kind) => {
                     self.places.set_group_hidden(kind, true);
+                    changed = true;
+                }
+                Action::ShowGroup(kind) => {
+                    self.places.set_group_hidden(kind, false);
                     changed = true;
                 }
                 Action::ShowAll => {
@@ -1031,6 +1160,32 @@ mod tests {
         let (back, _) = store.load();
         assert!(!back.groups()[0].expanded);
         assert!(s.tick(&ctx).is_none());
+    }
+
+    #[test]
+    fn the_button_of_a_heading_opens_its_menu_and_does_not_fold_the_group() {
+        let mut s = sidebar();
+        let ctx = egui::Context::default();
+        frame(&mut s, &ctx, Vec::new());
+        let at = Pos2::new(224.0, 8.0 + ROW / 2.0);
+        frame(&mut s, &ctx, click(at, egui::PointerButton::Primary));
+        frame(&mut s, &ctx, Vec::new());
+        assert!(egui::Popup::is_any_open(&ctx));
+        assert!(s.places.groups()[0].expanded);
+    }
+
+    #[test]
+    fn a_hidden_group_is_shown_again_and_a_heading_takes_an_icon_of_its_own() {
+        let mut s = sidebar();
+        s.apply(vec![Action::HideGroup(Kind::Places)]);
+        assert!(s.places.groups()[0].hidden);
+        s.apply(vec![Action::ShowGroup(Kind::Places)]);
+        assert!(!s.places.groups()[0].hidden);
+
+        s.set_icon(Picked::Group(Kind::Places), Some("place.home"));
+        assert_eq!(s.places.groups()[0].icon_name(), "place.home");
+        s.apply(vec![Action::ResetIcon(Picked::Group(Kind::Places))]);
+        assert_eq!(s.places.groups()[0].icon_name(), "place.star");
     }
 
     #[test]

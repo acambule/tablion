@@ -181,9 +181,24 @@ pub struct Group {
     pub expanded: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// The icon the user chose for the heading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     /// Not saved for the drives: the program lists them.
     #[serde(default)]
     pub entries: Vec<Entry>,
+}
+
+impl Group {
+    /// The icon of the heading: the chosen one, else the one of its kind.
+    pub fn icon_name(&self) -> &str {
+        match (&self.icon, self.kind) {
+            (Some(icon), _) => icon,
+            (None, Kind::Places) => "place.star",
+            (None, Kind::Favorites) => "tab.pin",
+            (None, Kind::Drives) => "place.drive",
+        }
+    }
 }
 
 /// The sidebar: groups in the order shown.
@@ -213,6 +228,7 @@ impl Default for Places {
                     kind: Kind::Places,
                     expanded: true,
                     hidden: false,
+                    icon: None,
                     entries: vec![
                         place(Target::Home),
                         place(Target::Desktop),
@@ -229,6 +245,7 @@ impl Default for Places {
                     kind: Kind::Favorites,
                     expanded: true,
                     hidden: false,
+                    icon: None,
                     entries: Vec::new(),
                 },
                 Group {
@@ -236,6 +253,7 @@ impl Default for Places {
                     kind: Kind::Drives,
                     expanded: true,
                     hidden: false,
+                    icon: None,
                     entries: Vec::new(),
                 },
             ],
@@ -457,6 +475,13 @@ impl Places {
     pub fn set_hidden(&mut self, id: u64, hidden: bool) {
         if let Some(entry) = self.find_mut(id) {
             entry.hidden = hidden;
+        }
+    }
+
+    /// Sets the icon of a heading; `None` for the one of its kind.
+    pub fn set_group_icon(&mut self, kind: Kind, icon: Option<&str>) {
+        if let Some(group) = self.group_mut(kind) {
+            group.icon = icon.map(str::to_owned);
         }
     }
 
