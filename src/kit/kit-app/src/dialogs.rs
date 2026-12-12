@@ -1,12 +1,10 @@
 //! The dialogs every application has: settings, keyboard shortcuts and "about".
 
 use eframe::egui;
-use kit_i18n::{language, lookup, t, tf};
-use kit_settings::{Kind, SettingDef, resolve_value, schema};
-use serde_json::Value;
+use kit_i18n::{t, tf};
 
-use crate::fonts;
 use crate::frame::KitApp;
+use crate::settings_dialog::SettingsState;
 use crate::unsaved::Question;
 use crate::{Application, Context};
 
@@ -16,18 +14,113 @@ const ABOUT_HEIGHT: f32 = 640.0;
 /// The space between the edge of a dialog and its content.
 const PADDING: i8 = 16;
 
-/// A button of a dialog or a form: at least 80 by 32, with a border and rounded corners, the
-/// label in the middle. Menus, lists and tool bars keep the plain button of egui.
-pub fn push_button<'a>(label: impl Into<egui::WidgetText>) -> egui::Button<'a> {
-    let label: egui::WidgetText = label.into();
-    // A gray that shows on light and on dark surfaces.
-    let border = egui::Stroke::new(1.0, egui::Color32::from_gray(128).gamma_multiply(0.55));
-    egui::Button::new((egui::Atom::grow(), label, egui::Atom::grow()))
-        .min_size(egui::vec2(80.0, 32.0))
-        .stroke(border)
-        .corner_radius(5)
+/// The height of a [`push_button`].
+const HEIGHT: f32 = 32.0;
+
+/// The border of a [`push_button`], a gray that shows on light and on dark surfaces.
+fn border() -> egui::Color32 {
+    egui::Color32::from_gray(128).gamma_multiply(0.55)
 }
 
+/// A button of a dialog or a form: at least 80 by 32, with a border and rounded corners, the
+/// label in the middle. Menus, lists and tool bars keep the plain button of egui.
+pub fn push_button<'a>(label: impl Into<egui::WidgetText>) -> PushButton<'a> {
+    let label: egui::WidgetText = label.into();
+    let button = egui::Button::new((egui::Atom::grow(), label, egui::Atom::grow()))
+        .min_size(egui::vec2(80.0, HEIGHT))
+        .corner_radius(5);
+    PushButton {
+        button,
+        border: None,
+    }
+}
+
+/// A [`push_button`] with a small picture before its label.
+pub(crate) fn push_button_with_icon<'a>(
+    icon: Option<egui::TextureId>,
+    color: egui::Color32,
+    label: &'a str,
+) -> PushButton<'a> {
+    let mut atoms = egui::Atoms::new(egui::Atom::grow());
+    if let Some(icon) = icon {
+        let size = egui::vec2(ICON_SIZE, ICON_SIZE);
+        atoms.push_right(egui::Image::new((icon, size)).tint(color));
+    }
+    atoms.push_right(label);
+    atoms.push_right(egui::Atom::grow());
+    let button = egui::Button::new(atoms)
+        .min_size(egui::vec2(90.0, HEIGHT))
+        .corner_radius(5);
+    PushButton {
+        button,
+        border: None,
+    }
+}
+
+/// What [`push_button`] gives. It keeps its size under the pointer: egui works out the space
+/// inside a button from the border of the color theme, so the border is set there and not on
+/// the button.
+pub struct PushButton<'a> {
+    button: egui::Button<'a>,
+    /// The border of the button that stands out.
+    border: Option<egui::Color32>,
+}
+
+impl PushButton<'_> {
+    /// The button the dialog is for: filled and bordered in the color of the selection.
+    pub(crate) fn primary(mut self, selection: egui::Color32) -> Self {
+        self.button = self.button.fill(selection.gamma_multiply(0.45));
+        self.border = Some(selection);
+        self
+    }
+}
+
+impl egui::Widget for PushButton<'_> {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let before = ui.visuals().widgets.clone();
+        let strong = ui.visuals().selection.bg_fill;
+        let widgets = &mut ui.visuals_mut().widgets;
+        for (look, color) in [
+            (&mut widgets.noninteractive, border()),
+            (&mut widgets.inactive, border()),
+            (&mut widgets.hovered, strong),
+            (&mut widgets.active, strong),
+            (&mut widgets.open, strong),
+        ] {
+            look.bg_stroke = egui::Stroke::new(1.0, self.border.unwrap_or(color));
+            look.expansion = 0.0;
+        }
+        // egui places the content of a button by the layout around it, which would put it at
+        // the top of the button in most. Padding that fills the height puts it in the middle.
+        let padding = ui.spacing().button_padding;
+        let content = ui
+            .text_style_height(&egui::TextStyle::Button)
+            .max(ICON_SIZE);
+        ui.spacing_mut().button_padding.y = ((HEIGHT - content) / 2.0).max(padding.y);
+        let response = ui.add(self.button);
+        ui.spacing_mut().button_padding = padding;
+        ui.visuals_mut().widgets = before;
+        response
+    }
+}
+
+/// The picture of the close button, from the icons of the kit.
+fn close_icon(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let pixels = (ICON_SIZE * ctx.pixels_per_point()).round().max(1.0) as u32;
+    let id = egui::Id::new(("kit_dialog_close", pixels));
+    if let Some(icon) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(icon);
+    }
+    let raster = kit_icons::render(kit_icons::svg("window.close")?, pixels).ok()?;
+    let size = [raster.size, raster.size];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba);
+    let icon = ctx.load_texture("kit_dialog_close", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(id, icon.clone()));
+    Some(icon)
+}
+
+/// Icons are drawn at the size they are designed for.
+const ICON_SIZE: f32 = 16.0;
 /// The height of the row with icon, title and close button.
 const HEADER_HEIGHT: f32 = 24.0;
 
@@ -65,12 +158,13 @@ pub fn dialog_header(ui: &mut egui::Ui, title: &str) -> bool {
     if close.hovered() || close.has_focus() {
         ui.painter().rect_filled(place, 4.0, visuals.weak_bg_fill);
     }
-    let cross = place.shrink(7.0);
-    let stroke = egui::Stroke::new(1.5, visuals.fg_stroke.color);
-    ui.painter()
-        .line_segment([cross.left_top(), cross.right_bottom()], stroke);
-    ui.painter()
-        .line_segment([cross.right_top(), cross.left_bottom()], stroke);
+    let color = visuals.fg_stroke.color;
+    if let Some(icon) = close_icon(ui.ctx()) {
+        let size = egui::vec2(ICON_SIZE, ICON_SIZE);
+        egui::Image::new((icon.id(), size))
+            .tint(color)
+            .paint_at(ui, egui::Rect::from_center_size(place.center(), size));
+    }
     ui.separator();
     close.clicked()
 }
@@ -98,23 +192,9 @@ pub fn modal(ctx: &egui::Context, id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::new(id)).frame(frame)
 }
 
-/// The settings the font of the desktop overrides.
-const SYSTEM_FONT_SETTINGS: [&str; 6] = [
-    "workbench.fontFamily",
-    "workbench.monospaceFontFamily",
-    "workbench.fontSize",
-    "workbench.smallFontSize",
-    "workbench.headingFontSize",
-    "workbench.monospaceFontSize",
-];
-
 #[derive(Debug)]
 pub(crate) enum Dialog {
-    Settings {
-        category: Option<&'static str>,
-        /// Texts being typed, by setting key; written when the field loses the focus.
-        drafts: std::collections::HashMap<&'static str, String>,
-    },
+    Settings(Box<SettingsState>),
     Shortcuts,
     About,
     Unsaved(Question),
@@ -122,16 +202,8 @@ pub(crate) enum Dialog {
 
 impl Dialog {
     pub fn settings() -> Self {
-        Dialog::Settings {
-            category: None,
-            drafts: Default::default(),
-        }
+        Dialog::Settings(Box::default())
     }
-}
-
-/// The text of `key` in the current language, else `fallback`.
-fn text_or(key: &str, fallback: &str) -> String {
-    lookup(language(), key).unwrap_or(fallback).to_owned()
 }
 
 impl<A: Application> KitApp<A> {
@@ -143,13 +215,17 @@ impl<A: Application> KitApp<A> {
             self.unsaved_dialog(question, ctx);
             return;
         }
+        if let Dialog::Settings(state) = &mut dialog {
+            if self.settings_dialog(ctx, state) {
+                self.dialog = Some(dialog);
+            }
+            return;
+        }
         let title = match &dialog {
-            Dialog::Settings { .. } => t("command.app.settings"),
             Dialog::Shortcuts => t("command.app.showShortcuts"),
             Dialog::About => t("about.title"),
-            Dialog::Unsaved(_) => return,
+            Dialog::Settings(_) | Dialog::Unsaved(_) => return,
         };
-        let mut changes = Vec::new();
         let mut close = false;
         let about = matches!(dialog, Dialog::About);
         let inset = 40.0 + 2.0 * f32::from(PADDING);
@@ -163,10 +239,7 @@ impl<A: Application> KitApp<A> {
             ui.set_max_height(size.y);
             close = dialog_header(ui, title.trim_end_matches('…'));
             let body = (size.y - 112.0).max(80.0);
-            match &mut dialog {
-                Dialog::Settings { category, drafts } => {
-                    self.settings_body(ui, body, category, drafts, &mut changes)
-                }
+            match &dialog {
                 Dialog::Shortcuts => self.shortcuts_body(ui, body),
                 Dialog::About => {
                     egui::ScrollArea::vertical()
@@ -174,7 +247,7 @@ impl<A: Application> KitApp<A> {
                         .auto_shrink([false, true])
                         .show(ui, |ui| self.about_body(ui));
                 }
-                Dialog::Unsaved(_) => {}
+                Dialog::Settings(_) | Dialog::Unsaved(_) => {}
             }
             action_bar(ui, |ui| {
                 close |= ui.add(push_button(t("common.close"))).clicked();
@@ -183,9 +256,6 @@ impl<A: Application> KitApp<A> {
                 }
             });
         });
-        for (key, value) in changes {
-            self.set_setting(key, value);
-        }
         if !close && !response.should_close() {
             self.dialog = Some(dialog);
         }
@@ -224,210 +294,6 @@ impl<A: Application> KitApp<A> {
         self.app.about_ui(ui, &mut cx);
     }
 
-    fn settings_body(
-        &mut self,
-        ui: &mut egui::Ui,
-        height: f32,
-        category: &mut Option<&'static str>,
-        drafts: &mut std::collections::HashMap<&'static str, String>,
-        changes: &mut Vec<(&'static str, Value)>,
-    ) {
-        let all = schema();
-        let mut categories: Vec<&'static str> = Vec::new();
-        for def in &all {
-            if !categories.contains(&def.category) {
-                categories.push(def.category);
-            }
-        }
-        let pages = self.app.settings_pages();
-        categories.extend(pages.iter().copied());
-        let Some(current) = category.or_else(|| categories.first().copied()) else {
-            return;
-        };
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui(egui::vec2(170.0, height), |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(170.0);
-                    for name in &categories {
-                        let label = text_or(&format!("settings.category.{name}"), name);
-                        if ui.selectable_label(*name == current, label).clicked() {
-                            *category = Some(name);
-                        }
-                    }
-                });
-            });
-            ui.separator();
-            egui::ScrollArea::vertical()
-                .id_salt(current)
-                .max_height(height)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        if pages.contains(&current) {
-                            let mut cx = Context {
-                                queue: &mut self.queue,
-                                message: &mut self.message,
-                                user: &self.user,
-                                requests: &mut self.requests,
-                                folder: self.folder.as_deref(),
-                            };
-                            self.app.settings_page_ui(current, ui, &mut cx);
-                            return;
-                        }
-                        for def in all.iter().filter(|d| d.category == current) {
-                            self.setting_row(ui, def, drafts, changes);
-                            ui.add_space(10.0);
-                        }
-                    });
-                });
-        });
-    }
-
-    fn setting_row(
-        &self,
-        ui: &mut egui::Ui,
-        def: &'static SettingDef,
-        drafts: &mut std::collections::HashMap<&'static str, String>,
-        changes: &mut Vec<(&'static str, Value)>,
-    ) {
-        let key = def.key;
-        let mut value = resolve_value(&[&self.user], key);
-        // With the font of the desktop the other font settings show what it uses and are locked.
-        let locked = SYSTEM_FONT_SETTINGS.contains(&key)
-            && resolve_value(&[&self.user], "workbench.systemFont")
-                .as_bool()
-                .unwrap_or(true);
-        if locked {
-            let sizes = fonts::choose(&self.user, &self.fonts.system()).sizes;
-            value = match key {
-                "workbench.fontSize" => sizes.body.into(),
-                "workbench.smallFontSize" => sizes.small.into(),
-                "workbench.headingFontSize" => sizes.heading.into(),
-                "workbench.monospaceFontSize" => sizes.monospace.into(),
-                _ => "".into(),
-            };
-        }
-        ui.label(egui::RichText::new(text_or(&format!("setting.{key}"), def.title)).strong());
-        let description = text_or(&format!("setting.{key}.description"), def.description);
-        ui.add(egui::Label::new(egui::RichText::new(description).weak()).wrap());
-        ui.add_enabled_ui(!locked, |ui| {
-            self.setting_control(ui, def, value, drafts, changes);
-        });
-    }
-
-    fn setting_control(
-        &self,
-        ui: &mut egui::Ui,
-        def: &'static SettingDef,
-        value: Value,
-        drafts: &mut std::collections::HashMap<&'static str, String>,
-        changes: &mut Vec<(&'static str, Value)>,
-    ) {
-        let key = def.key;
-        if let "workbench.fontFamily" | "workbench.monospaceFontFamily" = key {
-            self.font_picker(ui, key, value.as_str().unwrap_or_default(), changes);
-            return;
-        }
-        // The color theme is free text in the file, but the themes that exist are known.
-        let options: Option<Vec<&str>> = match &def.kind {
-            _ if key == "workbench.colorTheme" => Some(self.themes.names()),
-            Kind::Choice(options) => Some(options.to_vec()),
-            _ => None,
-        };
-        if let Some(options) = options {
-            let selected = value.as_str().unwrap_or_default().to_owned();
-            egui::ComboBox::from_id_salt(key)
-                .width(220.0)
-                .selected_text(&selected)
-                .show_ui(ui, |ui| {
-                    for option in options {
-                        if ui.selectable_label(option == selected, option).clicked() {
-                            changes.push((key, option.into()));
-                        }
-                    }
-                });
-            return;
-        }
-        match &def.kind {
-            Kind::Bool => {
-                let mut on = value.as_bool().unwrap_or(false);
-                if ui.checkbox(&mut on, t("common.enabled")).changed() {
-                    changes.push((key, on.into()));
-                }
-            }
-            Kind::Int { min, max } => {
-                let mut n = value.as_i64().unwrap_or(*min);
-                if ui
-                    .add(egui::DragValue::new(&mut n).range(*min..=*max))
-                    .changed()
-                {
-                    changes.push((key, n.into()));
-                }
-            }
-            Kind::Float { min, max } => {
-                let mut n = value.as_f64().unwrap_or(*min);
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut n)
-                            .range(*min..=*max)
-                            .speed(0.1)
-                            .max_decimals(1),
-                    )
-                    .changed()
-                {
-                    changes.push((key, ((n * 10.0).round() / 10.0).into()));
-                }
-            }
-            Kind::Text | Kind::Path | Kind::Choice(_) => {
-                let stored = value.as_str().unwrap_or_default();
-                let draft = drafts.entry(key).or_insert_with(|| stored.to_owned());
-                let field = ui.add(egui::TextEdit::singleline(draft).desired_width(320.0));
-                if field.lost_focus() && draft != stored {
-                    changes.push((key, draft.clone().into()));
-                }
-            }
-        }
-    }
-
-    /// The list of installed fonts; the first entry is the one of the desktop (stored as "").
-    fn font_picker(
-        &self,
-        ui: &mut egui::Ui,
-        key: &'static str,
-        current: &str,
-        changes: &mut Vec<(&'static str, Value)>,
-    ) {
-        let monospace = key == "workbench.monospaceFontFamily";
-        let system = self.fonts.system();
-        let desktop = if monospace {
-            system.mono_family
-        } else {
-            system.family
-        };
-        let desktop = desktop.map_or_else(
-            || t("settings.font.default").to_owned(),
-            |name| tf("settings.font.system", &[("name", &name)]),
-        );
-        let selected = if current.is_empty() {
-            desktop.as_str()
-        } else {
-            current
-        };
-        egui::ComboBox::from_id_salt(key)
-            .width(320.0)
-            .selected_text(selected)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_empty(), &desktop).clicked() {
-                    changes.push((key, "".into()));
-                }
-                for family in self.fonts.installed(monospace) {
-                    if ui.selectable_label(family == current, &family).clicked() {
-                        changes.push((key, family.into()));
-                    }
-                }
-            });
-    }
-
     fn shortcuts_body(&self, ui: &mut egui::Ui, height: f32) {
         egui::ScrollArea::vertical()
             .max_height(height)
@@ -453,5 +319,49 @@ impl<A: Application> KitApp<A> {
                         }
                     });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rectangle of the button and of its label, with the pointer at `pointer`, in a
+    /// layout that puts things at the top (like the action bar).
+    fn drawn(pointer: egui::Pos2) -> (egui::Rect, egui::Rect) {
+        let ctx = egui::Context::default();
+        let mut button = egui::Rect::NOTHING;
+        let mut label = egui::Rect::NOTHING;
+        for frame in 0..4 {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pointer)],
+                time: Some(f64::from(frame)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let layout = egui::Layout::right_to_left(egui::Align::Min);
+                ui.with_layout(layout, |ui| {
+                    button = ui.add(push_button("Close")).rect;
+                });
+            });
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    label = text.galley.rect.translate(text.pos.to_vec2());
+                }
+            }
+            output.textures_delta.clear();
+        }
+        (button, label)
+    }
+
+    #[test]
+    fn a_button_has_its_label_in_the_middle_and_stays_in_place_under_the_pointer() {
+        let away = drawn(egui::pos2(900.0, 900.0));
+        let over = drawn(away.0.center());
+        assert_eq!(over, away);
+        let (button, label) = away;
+        assert_eq!(button.height(), HEIGHT);
+        let off = label.center() - button.center();
+        assert!(off.x.abs() <= 1.0 && off.y.abs() <= 1.0, "{off:?}");
     }
 }

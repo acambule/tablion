@@ -182,7 +182,7 @@ pub struct KitApp<A: Application> {
     pub(crate) message: Option<String>,
     pub(crate) themes: Themes,
     pub(crate) fonts: Fonts,
-    icons: kit_icons::IconManager,
+    pub(crate) icons: kit_icons::IconManager,
     keys: KeyDispatcher,
     /// Text and tooltip of the status item for an open key sequence.
     pending_hint: Option<(String, String)>,
@@ -470,6 +470,10 @@ impl<A: Application> KitApp<A> {
 
     /// Puts every setting back to its default; the old file stays as `settings.json.bak`.
     fn reset_settings(&mut self) {
+        // What an open dialog has collected belongs to the settings that go.
+        if let Some(Dialog::Settings(state)) = &mut self.dialog {
+            state.pending.clear();
+        }
         if let Some(dir) = self.paths.config.clone() {
             let path = user_settings_path(&dir);
             if path.exists() {
@@ -858,7 +862,13 @@ impl<A: Application> KitApp<A> {
             self.apply_requests();
             match id.as_str() {
                 "app.quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                "app.settings" => self.dialog = Some(Dialog::settings()),
+                "app.settings" => {
+                    if !matches!(self.dialog, Some(Dialog::Settings(_))) {
+                        // Whatever an earlier dialog left behind is dropped.
+                        self.app.settings_closed();
+                        self.dialog = Some(Dialog::settings());
+                    }
+                }
                 "app.showShortcuts" => self.dialog = Some(Dialog::Shortcuts),
                 "app.about" => self.dialog = Some(Dialog::About),
                 "app.showWelcome" => self.open_document(PanelId::new(WELCOME_PANEL)),

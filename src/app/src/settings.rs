@@ -2,7 +2,7 @@
 //! Titles and descriptions are looked up in the catalogs (`setting.<key>`,
 //! `setting.<key>.description`, `settings.category.<group>`); the texts here are the fallback.
 
-use kit_app::{Kind, SettingDef};
+use kit_app::{Kind, SettingDef, SettingsGroup, SettingsTab};
 use serde_json::Value;
 
 pub const GROUP_CREATION: &str = "group_creation_behavior";
@@ -89,6 +89,54 @@ pub fn definitions() -> Vec<SettingDef> {
         ),
     ]
 }
+
+/// The groups of the dialog of the settings, as the old version had them.
+pub const GROUPS: &[SettingsGroup] = &[
+    SettingsGroup {
+        id: "general",
+        icon: "activity.settings",
+        tabs: &[
+            SettingsTab {
+                id: "general",
+                items: &["window.language", TABS],
+            },
+            SettingsTab {
+                id: "session",
+                items: &["data"],
+            },
+        ],
+    },
+    SettingsGroup {
+        id: "interface",
+        icon: "view.theme",
+        tabs: &[
+            SettingsTab {
+                id: "window",
+                items: &["Window"],
+            },
+            SettingsTab {
+                id: "appearance",
+                items: &["Appearance", "Keyboard shortcuts"],
+            },
+        ],
+    },
+    SettingsGroup {
+        id: "files",
+        icon: "tree.file",
+        tabs: &[SettingsTab {
+            id: "files",
+            items: &[FILES],
+        }],
+    },
+    SettingsGroup {
+        id: "programs",
+        icon: "tree.binary",
+        tabs: &[SettingsTab {
+            id: "programs",
+            items: &["programs"],
+        }],
+    },
+];
 
 /// What the window reads of the settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

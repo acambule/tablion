@@ -1,5 +1,19 @@
 // Texte des Anwendungsrahmens (Deutsch).
 {
+  "settings.search": "Einstellungen filtern…",
+  "settings.nothing_found": "Nichts gefunden.",
+  "settings.ok": "OK",
+  "settings.apply": "Anwenden",
+  "settings.cancel": "Abbrechen",
+  "choice.window.titleBarStyle.custom": "Von der Anwendung",
+  "choice.window.titleBarStyle.system": "Vom Fenstermanager",
+  "choice.window.navigation.menu": "Menüleiste",
+  "choice.window.navigation.ribbon": "Ribbon",
+  "choice.window.activityBarPosition.left": "Links",
+  "choice.window.activityBarPosition.right": "Rechts",
+  "choice.window.language.auto": "Systemsprache",
+  "choice.window.language.en": "English",
+  "choice.window.language.de": "Deutsch",
   "about.title": "Über / Info",
   "panel.welcome": "Willkommen",
   "welcome.version": "Version {version}",
@@ -34,7 +48,7 @@
   "settings.category.Other": "Sonstiges",
 
   "setting.workbench.colorTheme": "Farbschema",
-  "setting.workbench.colorTheme.description": "Name des Farbschemas (Anzeigename oder Dateiname ohne Endung aus dem Ordner themes).",
+  "setting.workbench.colorTheme.description": "Die Farben der Oberfläche. Eigene Farbschemas liegen im Ordner themes.",
   "setting.workbench.systemFont": "Systemschrift verwenden",
   "setting.workbench.systemFont.description": "Schriftarten und Schriftgrößen vom Desktop übernehmen. Die folgenden Schrifteinstellungen gelten nur, wenn der Haken nicht gesetzt ist.",
   "setting.workbench.fontFamily": "Schriftart",
@@ -54,7 +68,7 @@
   "setting.keybindings.layout": "Tastaturlayout",
   "setting.keybindings.layout.description": "Kennung eines eingebauten oder eigenen Tastaturlayouts. Eigene Änderungen in keybindings.json gelten zusätzlich.",
   "setting.window.titleBarStyle": "Titelleiste",
-  "setting.window.titleBarStyle.description": "custom: von der Anwendung gezeichnet, mit Menü. system: die des Fenstermanagers. Wirkt nach einem Neustart.",
+  "setting.window.titleBarStyle.description": "Wer die Titelleiste zeichnet: die Anwendung (mit Menü) oder der Fenstermanager. Wirkt nach einem Neustart.",
   "setting.window.menuBar": "Menüleiste anzeigen",
   "setting.window.menuBar.description": "Die Menüleiste beim Start anzeigen.",
   "setting.window.statusBar": "Statusleiste anzeigen",
@@ -62,7 +76,7 @@
   "setting.window.activityBarPosition": "Seite der Aktivitätsleiste",
   "setting.window.activityBarPosition.description": "Auf welcher Seite die Aktivitätsleiste mit der Seitenleiste steht.",
   "setting.window.navigation": "Bedienung",
-  "setting.window.navigation.description": "menu: klassische Menüleiste. ribbon: Ribbon mit Registerkarten.",
+  "setting.window.navigation.description": "Klassische Menüleiste oder Ribbon mit Registerkarten.",
   "setting.window.language": "Sprache",
-  "setting.window.language.description": "Sprache der Oberfläche. auto folgt dem System."
+  "setting.window.language.description": "Sprache der Oberfläche."
 }

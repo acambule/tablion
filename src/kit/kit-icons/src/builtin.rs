@@ -14,7 +14,7 @@ pub const ICONS: &[(&str, &str)] = &[
         "activity.history",
         include_str!("../builtin/debug-restart.svg"),
     ),
-    ("activity.media", include_str!("../builtin/media.svg")),
+    ("activity.media", include_str!("../builtin/file-media.svg")),
     ("activity.notes", include_str!("../builtin/rename.svg")),
     (
         "activity.references",
@@ -24,6 +24,7 @@ pub const ICONS: &[(&str, &str)] = &[
     ("add", include_str!("../builtin/add.svg")),
     ("close", include_str!("../builtin/close.svg")),
     ("copy", include_str!("../builtin/copy.svg")),
+    ("dialog.cancel", include_str!("../builtin/circle-slash.svg")),
     ("edit.cut", include_str!("../builtin/cut.svg")),
     ("edit.paste", include_str!("../builtin/paste.svg")),
     ("edit.redo", include_str!("../builtin/redo.svg")),
@@ -32,7 +33,7 @@ pub const ICONS: &[(&str, &str)] = &[
     ("file.open", include_str!("../builtin/folder-opened.svg")),
     ("file.save", include_str!("../builtin/save.svg")),
     ("help.about", include_str!("../builtin/info.svg")),
-    ("help.shortcuts", include_str!("../builtin/keyboard.svg")),
+    ("help.shortcuts", include_str!("../builtin/record-keys.svg")),
     ("nav.back", include_str!("../builtin/arrow-left.svg")),
     ("nav.forward", include_str!("../builtin/arrow-right.svg")),
     ("nav.up", include_str!("../builtin/arrow-up.svg")),
@@ -90,19 +91,19 @@ pub const ICONS: &[(&str, &str)] = &[
         "view.sidebar",
         include_str!("../builtin/layout-sidebar-left.svg"),
     ),
-    ("view.theme", include_str!("../builtin/palette.svg")),
+    ("view.theme", include_str!("../builtin/symbol-color.svg")),
     ("window.close", include_str!("../builtin/close.svg")),
     (
         "window.maximize",
-        include_str!("../builtin/window-maximize.svg"),
+        include_str!("../builtin/chrome-maximize.svg"),
     ),
     (
         "window.minimize",
-        include_str!("../builtin/window-minimize.svg"),
+        include_str!("../builtin/chrome-minimize.svg"),
     ),
     (
         "window.restore",
-        include_str!("../builtin/window-restore.svg"),
+        include_str!("../builtin/chrome-restore.svg"),
     ),
 ];
 

@@ -261,9 +261,6 @@ pub enum Report {
 
 /// How often the drives are looked at.
 const SCAN_EVERY: Duration = Duration::from_secs(3);
-/// How long after the last edit the setup of the programs is written.
-const TOOLS_SAVE_AFTER: Duration = Duration::from_millis(600);
-
 /// How long a paste waits for the program that holds the clipboard.
 const PASTE_WAIT: Duration = Duration::from_secs(5);
 
@@ -317,8 +314,8 @@ pub struct Tablion {
     tools_store: Option<std::sync::Arc<tools::ConfigStore>>,
     /// A file of a newer version or a damaged one is not written over.
     tools_may_save: bool,
-    /// When the setup changed and is not yet written: edits come key by key.
-    tools_changed: Option<Instant>,
+    /// The setup of the programs as the open settings dialog has it, not applied yet.
+    tools_draft: Option<Box<(tools::Config, Tools)>>,
     /// The page "External programs" of the settings.
     programs: crate::programs::Page,
     /// What the other program was last told about a drop at the pointer.
@@ -393,7 +390,7 @@ impl Default for Tablion {
             tools_config: tools::Config::default(),
             tools_store: None,
             tools_may_save: false,
-            tools_changed: None,
+            tools_draft: None,
             programs: crate::programs::Page::default(),
             drop_accepted: None,
             #[cfg(test)]
@@ -705,7 +702,9 @@ impl Tablion {
         changes: Vec<crate::programs::Change>,
         ctx: &egui::Context,
     ) {
-        self.change_programs(changes, ctx);
+        let _ = ctx;
+        Self::edit_programs(&mut self.tools_config, &mut self.programs, changes);
+        self.tools = Tools::new(&self.tools_config);
         self.save_tools();
     }
 
@@ -1182,17 +1181,16 @@ impl Tablion {
         });
     }
 
-    /// Applies what the user did on the page "External programs": the programs are chosen anew at
-    /// once, the file is written (and the system looked at again) a moment after the last edit.
-    fn change_programs(&mut self, changes: Vec<crate::programs::Change>, ctx: &egui::Context) {
+    /// Applies what the user did on the page "External programs" to a configuration.
+    fn edit_programs(
+        config: &mut tools::Config,
+        page: &mut crate::programs::Page,
+        changes: Vec<crate::programs::Change>,
+    ) {
         use crate::programs::Change;
         use tablion_core::tools_setup as setup;
-        if changes.is_empty() {
-            return;
-        }
         let builtin = tools::builtin_providers();
         for change in changes {
-            let config = &mut self.tools_config;
             match change {
                 Change::Choose { function, provider } => {
                     setup::set_choice(config, &function, provider.as_deref());
@@ -1211,22 +1209,40 @@ impl Tablion {
                 }
                 Change::Reset(id) => {
                     setup::reset_provider(config, &id);
-                    self.programs.forget_drafts();
+                    page.forget_drafts();
                 }
                 Change::ResetAll => {
                     *config = tools::Config::default();
-                    self.programs.forget_drafts();
+                    page.forget_drafts();
                 }
             }
         }
-        self.tools = Tools::new(&self.tools_config);
-        self.tools_changed = Some(Instant::now());
-        ctx.request_repaint_after(TOOLS_SAVE_AFTER);
+    }
+
+    /// The page "External programs": it works on a copy until "OK" or "Apply".
+    fn programs_page(&mut self, ui: &mut egui::Ui) {
+        let mut draft = self
+            .tools_draft
+            .take()
+            .unwrap_or_else(|| Box::new((self.tools_config.clone(), self.tools.clone())));
+        let (config, tools) = &mut *draft;
+        let changes = self.programs.ui(ui, tools, config);
+        if !changes.is_empty() {
+            Self::edit_programs(config, &mut self.programs, changes);
+            *tools = Tools::new(config);
+            // Which of the programs named now are installed.
+            let tools = tools.clone();
+            self.tasks.spawn(Spec::lane("tools-draft"), move |job| {
+                job.send(Report::ProgramsLooked(tools.installed_programs()));
+                Ok(())
+            });
+            ui.ctx().request_repaint();
+        }
+        self.tools_draft = Some(draft);
     }
 
     /// Writes the setup of the programs on a task, and looks at the system again.
     fn save_tools(&mut self) {
-        self.tools_changed = None;
         self.look_for_tools();
         let Some(store) = self.tools_store.clone() else {
             return;
@@ -1456,11 +1472,61 @@ impl Application for Tablion {
     fn settings_page_ui(&mut self, page: &str, ui: &mut egui::Ui, cx: &mut Context<'_>) {
         match page {
             "data" => self.data_page(ui, cx),
-            "programs" => {
-                let changes = self.programs.ui(ui, &self.tools, &self.tools_config);
-                self.change_programs(changes, ui.ctx());
-            }
+            "programs" => self.programs_page(ui),
             _ => {}
+        }
+    }
+
+    fn settings_groups(&self) -> &'static [kit_app::SettingsGroup] {
+        crate::settings::GROUPS
+    }
+
+    fn settings_page_texts(&self, page: &str) -> &'static [&'static str] {
+        match page {
+            "programs" => &[
+                "programs.hint",
+                "programs.group.archive",
+                "programs.group.dialog",
+                "programs.providers",
+                "programs.add",
+            ],
+            "data" => &[
+                "data.session",
+                "data.session.hint",
+                "data.legacy",
+                "data.legacy.hint",
+                "data.settings",
+                "data.settings.hint",
+                "data.factory",
+                "data.factory.hint",
+            ],
+            _ => &[],
+        }
+    }
+
+    fn settings_dirty(&self) -> bool {
+        self.tools_draft
+            .as_ref()
+            .is_some_and(|draft| draft.0 != self.tools_config)
+    }
+
+    fn settings_apply(&mut self, _cx: &mut Context<'_>) {
+        if !self.settings_dirty() {
+            return;
+        }
+        if let Some(draft) = self.tools_draft.take() {
+            (self.tools_config, self.tools) = *draft;
+            self.save_tools();
+        }
+    }
+
+    fn settings_closed(&mut self) {
+        self.legacy_asked = false;
+        self.reset_asked = false;
+        if self.tools_draft.take().is_some() {
+            self.programs.forget_drafts();
+            // The page may have looked for programs that were not taken over.
+            self.look_for_tools();
         }
     }
 
@@ -1818,13 +1884,6 @@ impl Application for Tablion {
             self.options = options;
         }
         let now = Instant::now();
-        if let Some(changed) = self.tools_changed {
-            if changed.elapsed() >= TOOLS_SAVE_AFTER {
-                self.save_tools();
-            } else {
-                ctx.request_repaint_after(TOOLS_SAVE_AFTER);
-            }
-        }
         if let Some(event) = self.sidebar.tick(ctx) {
             self.handle_side(vec![event], cx);
         }

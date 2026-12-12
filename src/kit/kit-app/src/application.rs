@@ -84,6 +84,28 @@ pub trait Application {
         &[]
     }
 
+    /// How the dialog of the settings groups settings and pages. Without it, and for what it
+    /// does not name, every category and page is a group of its own.
+    fn settings_groups(&self) -> &'static [crate::SettingsGroup] {
+        &[]
+    }
+
+    /// Catalog keys of texts on a page of the settings, so that the search finds the page.
+    fn settings_page_texts(&self, _page: &str) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether a page of the settings holds changes that are not applied yet.
+    fn settings_dirty(&self) -> bool {
+        false
+    }
+
+    /// "OK" or "Apply" in the settings: the pages take over what they have collected.
+    fn settings_apply(&mut self, _cx: &mut Context<'_>) {}
+
+    /// The dialog of the settings is gone: what was not applied is to be forgotten.
+    fn settings_closed(&mut self) {}
+
     /// Draws one of [`Application::settings_pages`].
     fn settings_page_ui(&mut self, _page: &str, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
 

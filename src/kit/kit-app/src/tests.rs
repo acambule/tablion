@@ -506,9 +506,90 @@ fn the_application_can_add_a_page_to_the_settings_and_a_text_to_about() {
     kit.execute("app.settings", &ctx);
     testing::frame(&mut kit, &ctx);
     assert_eq!(drawn.get().0, 0, "the page is drawn once it is chosen");
-    if let Some(crate::dialogs::Dialog::Settings { category, .. }) = &mut kit.dialog {
-        *category = Some("tools");
+    if let Some(crate::dialogs::Dialog::Settings(state)) = &mut kit.dialog {
+        state.group = Some("tools");
     }
     testing::frame(&mut kit, &ctx);
     assert_eq!(drawn.get().0, 1);
+}
+
+#[test]
+fn a_change_in_the_settings_waits_for_ok_or_apply() {
+    use crate::settings_dialog::{SettingsAnswer, SettingsState};
+    let (mut app, _) = kit(Paths::default());
+    let mut state = SettingsState::default();
+    state.pending.insert("window.statusBar", false.into());
+    assert!(!app.answer_settings(SettingsAnswer::Cancel, &mut state));
+    assert!(app.status_visible, "cancel changes nothing");
+    assert!(app.answer_settings(SettingsAnswer::Apply, &mut state));
+    assert!(!app.status_visible);
+    assert!(state.pending.is_empty());
+    state.pending.insert("window.statusBar", true.into());
+    assert!(!app.answer_settings(SettingsAnswer::Ok, &mut state));
+    assert!(app.status_visible);
+}
+
+#[test]
+fn settings_are_grouped_as_asked_and_nothing_is_left_out() {
+    use crate::settings_dialog::{SettingsGroup, SettingsTab, arrange, search};
+    const GROUPS: &[SettingsGroup] = &[SettingsGroup {
+        id: "mine",
+        icon: "activity.settings",
+        tabs: &[
+            SettingsTab {
+                id: "first",
+                items: &["window.language", "tools"],
+            },
+            SettingsTab {
+                id: "second",
+                items: &["Window"],
+            },
+        ],
+    }];
+    let (_app, _) = kit(Paths::default());
+    let all = kit_settings::schema();
+    let groups = arrange(GROUPS, &all, &["tools", "other"]);
+    assert_eq!(groups[0].id, "mine");
+    let first: Vec<&str> = groups[0].tabs[0].items.iter().map(|i| i.name()).collect();
+    assert_eq!(first, ["window.language", "tools"]);
+    let second: Vec<&str> = groups[0].tabs[1].items.iter().map(|i| i.name()).collect();
+    assert!(second.contains(&"window.statusBar"));
+    assert!(
+        !second.contains(&"window.language"),
+        "named by key elsewhere"
+    );
+    let mut shown: Vec<&str> = groups
+        .iter()
+        .flat_map(|g| &g.tabs)
+        .flat_map(|t| &t.items)
+        .map(|i| i.name())
+        .collect();
+    let mut expected: Vec<&str> = all
+        .iter()
+        .map(|d| d.key)
+        .chain(["tools", "other"])
+        .collect();
+    shown.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(shown, expected, "every setting and page exactly once");
+
+    let found = search(arrange(GROUPS, &all, &[]), "STATUSBAR.no-such", |_| &[]);
+    assert!(found.is_empty());
+    let title = lookup_status_bar();
+    let found = search(arrange(GROUPS, &all, &[]), &title, |_| &[]);
+    let names: Vec<&str> = found
+        .iter()
+        .flat_map(|g| &g.tabs)
+        .flat_map(|t| &t.items)
+        .map(|i| i.name())
+        .collect();
+    assert!(names.contains(&"window.statusBar"), "{names:?}");
+    assert!(!names.contains(&"window.language"), "{names:?}");
+}
+
+/// The title of the setting for the status bar in the language of the run.
+fn lookup_status_bar() -> String {
+    kit_i18n::lookup(kit_i18n::language(), "setting.window.statusBar")
+        .unwrap_or("Show status bar")
+        .to_owned()
 }
