@@ -5,6 +5,9 @@
 //! its icons stands for which function (`mapping.jsonc`, see [`kit_icons`]); without one its icons
 //! can still be chosen one by one wherever an application offers icons.
 //!
+//! A few well known packs can also be downloaded ([`DOWNLOADS`]), with the program `curl`; a
+//! mapping for them comes along.
+//!
 //! [`Library`] keeps the packs in a folder shared by all applications of the kit; [`Page`] has the
 //! two pages of the settings that manage them: the packs, and which icon stands for which
 //! function, for one pack or as changes of the user on top of any pack.
@@ -12,10 +15,12 @@
 //! The functions are shown with the texts `iconfn.<function>`; an application adds those for its
 //! own functions to its catalogs, else the function name is shown.
 
+mod catalog;
 mod editor;
 mod library;
 mod page;
 
+pub use catalog::{DOWNLOADS, Download};
 pub use library::{AddError, Info, Library, Loaded, Mapping};
 pub use page::Page;
 

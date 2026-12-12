@@ -1,0 +1,15 @@
+// The functions of Tablion in the downloadable pack "bootstrap-icons" (see kit_iconpacks).
+{
+  "place.cloud": "bootstrap-icons:cloud",
+  "place.code": "bootstrap-icons:code-slash",
+  "place.desktop": "bootstrap-icons:display",
+  "place.documents": "bootstrap-icons:file-earmark-text",
+  "place.downloads": "bootstrap-icons:download",
+  "place.drive": "bootstrap-icons:hdd",
+  "place.home": "bootstrap-icons:house",
+  "place.music": "bootstrap-icons:music-note-beamed",
+  "place.pictures": "bootstrap-icons:image",
+  "place.star": "bootstrap-icons:star",
+  "place.usb": "bootstrap-icons:usb-symbol",
+  "place.videos": "bootstrap-icons:camera-video"
+}

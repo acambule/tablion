@@ -177,10 +177,14 @@ impl Page {
                 for (label, function) in rows {
                     let own = mapping.get(function);
                     // What shows without an entry here.
-                    let below = if editor.target.is_none() {
-                        kit_icons::chosen_target(function)
-                    } else {
-                        kit_icons::standard_target(function)
+                    let below = match &editor.target {
+                        None => kit_icons::chosen_target(function),
+                        Some(pack) => self
+                            .shipped(pack)
+                            .and_then(|m| m.get(function))
+                            .map(String::as_str)
+                            .filter(|t| kit_icons::svg(t).is_some())
+                            .or_else(|| kit_icons::standard_target(function)),
                     };
                     let there = own.filter(|t| kit_icons::svg(t).is_some());
                     let shown = there.map(String::as_str).or(below).unwrap_or(function);

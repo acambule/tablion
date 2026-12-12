@@ -25,6 +25,9 @@ Requires:       libglvnd-egl
 # Archives and file dialogs are left to other programs (the settings say which).
 Recommends:     ark
 Recommends:     kdialog
+# For downloading and adding icon packs.
+Recommends:     curl
+Recommends:     unzip
 Suggests:       zenity
 
 %description

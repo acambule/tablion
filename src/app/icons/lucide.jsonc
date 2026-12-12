@@ -1,0 +1,15 @@
+// The functions of Tablion in the downloadable pack "lucide" (see kit_iconpacks).
+{
+  "place.cloud": "lucide:cloud",
+  "place.code": "lucide:code",
+  "place.desktop": "lucide:monitor",
+  "place.documents": "lucide:file-text",
+  "place.downloads": "lucide:download",
+  "place.drive": "lucide:hard-drive",
+  "place.home": "lucide:house",
+  "place.music": "lucide:eighth-notes",
+  "place.pictures": "lucide:image",
+  "place.star": "lucide:star",
+  "place.usb": "lucide:usb",
+  "place.videos": "lucide:video"
+}

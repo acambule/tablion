@@ -15,12 +15,16 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use crate::catalog::Download;
+
 /// Larger files are no icons.
 const MAX_BYTES: u64 = 256 * 1024;
 /// More icons than any pack has; a folder with more is not one.
 const MAX_ICONS: usize = 20_000;
 /// How deep the icons of a pack may lie.
 const DEPTH: usize = 6;
+/// Larger downloads are not taken.
+const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 /// Names of packs the applications themselves bring along.
 const RESERVED: [&str; 3] = ["codicons", "kit", "app"];
 
@@ -62,6 +66,10 @@ pub enum AddError {
     Exists(String),
     /// `unzip` is missing or could not read the file.
     Unzip(String),
+    /// `curl` is missing or could not get the file.
+    Download(String),
+    /// The downloaded file is not the expected one.
+    Checksum,
     Io(io::Error),
 }
 
@@ -180,20 +188,15 @@ impl Library {
     /// has already.
     pub fn add(&self, source: &Path, taken: &[String]) -> Result<Loaded, AddError> {
         let id = id_of(source).ok_or(AddError::NotASource)?;
-        if RESERVED.contains(&id.as_str()) || taken.contains(&id) || self.root.join(&id).exists() {
-            return Err(AddError::Exists(id));
-        }
-        fs::create_dir_all(&self.root)?;
+        self.check_free(&id, taken)?;
         if source.is_dir() {
-            self.install(&id, source)?;
+            self.install(&id, source, &[])?;
         } else if source
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
         {
-            let unpacked = self
-                .root
-                .join(format!(".unpack-{}-{id}", std::process::id()));
-            let done = unzip(source, &unpacked).and_then(|()| self.install(&id, &unpacked));
+            let unpacked = self.work_folder("unpack", &id);
+            let done = unzip(source, &unpacked).and_then(|()| self.install(&id, &unpacked, &[]));
             // What was unpacked is only a step on the way, whether it worked or not.
             let _ = fs::remove_dir_all(&unpacked);
             done?;
@@ -203,19 +206,98 @@ impl Library {
         self.pack(&id).ok_or(AddError::NoIcons)
     }
 
-    /// Copies what belongs to a pack from `source` into the library.
-    fn install(&self, id: &str, source: &Path) -> Result<(), AddError> {
+    /// Downloads a pack of the list, checks it and adds it. `taken` as for [`Self::add`].
+    pub fn download(&self, pack: &Download, taken: &[String]) -> Result<Loaded, AddError> {
+        self.check_free(pack.id, taken)?;
+        let work = self.work_folder("get", pack.id);
+        let archive = work.join("archive");
+        let done = fs::create_dir_all(&work)
+            .map_err(AddError::from)
+            .and_then(|()| fetch(pack.url, &archive))
+            .and_then(|()| self.add_archive(pack, &archive, taken));
+        let _ = fs::remove_dir_all(&work);
+        done
+    }
+
+    /// Adds the pack of the list from its archive, which is checked first.
+    pub(crate) fn add_archive(
+        &self,
+        pack: &Download,
+        archive: &Path,
+        taken: &[String],
+    ) -> Result<Loaded, AddError> {
+        self.check_free(pack.id, taken)?;
+        if sha256(archive)? != pack.sha256 {
+            return Err(AddError::Checksum);
+        }
+        let unpacked = self.work_folder("unpack", pack.id);
+        let done = self.install_download(pack, archive, &unpacked);
+        let _ = fs::remove_dir_all(&unpacked);
+        done?;
+        self.pack(pack.id).ok_or(AddError::NoIcons)
+    }
+
+    fn install_download(
+        &self,
+        pack: &Download,
+        archive: &Path,
+        unpacked: &Path,
+    ) -> Result<(), AddError> {
+        if pack.url.ends_with(".zip") {
+            unzip(archive, unpacked)?;
+        } else {
+            untar(archive, unpacked)?;
+        }
+        let about = serde_json::json!({
+            "name": pack.name,
+            "license": pack.license,
+            "version": pack.version,
+        });
+        let mut files = vec![("pack.jsonc".to_owned(), about.to_string())];
+        // The license of an archive lies at its top, not beside the icons.
+        for folder in folders(unpacked, 1) {
+            for name in license_files(&folder) {
+                if let Ok(text) = fs::read_to_string(folder.join(&name)) {
+                    files.push((name, text));
+                }
+            }
+        }
+        self.install(pack.id, &unpacked.join(pack.folder), &files)
+    }
+
+    fn check_free(&self, id: &str, taken: &[String]) -> Result<(), AddError> {
+        if RESERVED.contains(&id) || taken.iter().any(|t| t == id) || self.root.join(id).exists() {
+            return Err(AddError::Exists(id.to_owned()));
+        }
+        fs::create_dir_all(&self.root)?;
+        Ok(())
+    }
+
+    /// A folder for a step on the way; it starts with a dot and so is no pack.
+    fn work_folder(&self, step: &str, id: &str) -> PathBuf {
+        let folder = self
+            .root
+            .join(format!(".{step}-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        folder
+    }
+
+    /// Copies what belongs to a pack from `source` into the library; `files` are written beside
+    /// the icons.
+    fn install(&self, id: &str, source: &Path, files: &[(String, String)]) -> Result<(), AddError> {
         let icons = icon_files(source);
         if icons.is_empty() {
             return Err(AddError::NoIcons);
         }
         // Built aside and moved into place, so that there is never half a pack.
-        let staging = self.root.join(format!(".add-{}-{id}", std::process::id()));
-        let _ = fs::remove_dir_all(&staging);
+        let staging = self.work_folder("add", id);
         let copy = || -> io::Result<()> {
             fs::create_dir_all(staging.join("icons"))?;
             for (name, file) in &icons {
                 fs::copy(file, staging.join("icons").join(format!("{name}.svg")))?;
+            }
+            for (name, content) in files {
+                fs::write(staging.join(name), content)?;
             }
             // The files about the pack lie beside the icons or a few folders above them.
             for folder in folders(source, 2) {
@@ -407,19 +489,55 @@ fn read_mapping(file: &Path, id: &str) -> Option<String> {
 
 /// Unpacks a ZIP file with the program of the system, which refuses paths that lead outside.
 fn unzip(file: &Path, into: &Path) -> Result<(), AddError> {
-    let output = Command::new("unzip")
-        .arg("-q")
-        .arg("-d")
-        .arg(into)
+    let mut unzip = Command::new("unzip");
+    unzip.arg("-q").arg("-d").arg(into).arg(file);
+    run(unzip).map(drop).map_err(AddError::Unzip)
+}
+
+/// Gets a file with the program of the system, over `https` only.
+fn fetch(url: &str, into: &Path) -> Result<(), AddError> {
+    let mut curl = Command::new("curl");
+    // `-q` first: no settings of the user's `.curlrc`.
+    curl.args([
+        "-q",
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+    ])
+    .args(["--connect-timeout", "20", "--max-time", "300"])
+    .args(["--max-filesize", &MAX_DOWNLOAD.to_string()])
+    .arg("-o")
+    .arg(into)
+    .arg(url);
+    run(curl).map(drop).map_err(AddError::Download)
+}
+
+fn sha256(file: &Path) -> Result<String, AddError> {
+    let mut sum = Command::new("sha256sum");
+    sum.arg("--").arg(file);
+    let said = run(sum).map_err(AddError::Download)?;
+    Ok(said.split_whitespace().next().unwrap_or("").to_owned())
+}
+
+fn untar(file: &Path, into: &Path) -> Result<(), AddError> {
+    fs::create_dir_all(into)?;
+    let mut tar = Command::new("tar");
+    tar.args(["--no-same-owner", "--no-same-permissions", "-xzf"])
         .arg(file)
-        .output()
-        .map_err(|e| AddError::Unzip(e.to_string()))?;
+        .arg("-C")
+        .arg(into);
+    run(tar).map(drop).map_err(AddError::Unzip)
+}
+
+/// What the program wrote, or the first line of why it failed.
+fn run(mut command: Command) -> Result<String, String> {
+    let output = command.output().map_err(|e| e.to_string())?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         let said = String::from_utf8_lossy(&output.stderr);
-        Err(AddError::Unzip(
-            said.lines().next().unwrap_or("").to_owned(),
-        ))
+        Err(said.lines().next().unwrap_or("").to_owned())
     }
 }

@@ -483,7 +483,13 @@ impl Tablion {
 
     /// The icon packs of the user; they are read once the window is there.
     pub fn with_icon_packs(mut self, library: Option<kit_iconpacks::Library>) -> Self {
-        self.icon_packs = library.map(kit_iconpacks::Page::new);
+        self.icon_packs = library.map(|library| {
+            let mut page = kit_iconpacks::Page::new(library);
+            for (pack, mapping) in crate::places_icons::DOWNLOAD_MAPPINGS {
+                page.extend(pack, mapping);
+            }
+            page
+        });
         self
     }
 
@@ -1526,6 +1532,7 @@ impl Application for Tablion {
                 "iconpacks.interface",
                 "iconpacks.add_folder",
                 "iconpacks.add_zip",
+                "iconpacks.download.title",
                 "iconpacks.hint",
             ],
             "iconmapping" => &[

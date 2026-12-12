@@ -42,3 +42,36 @@ mod tests {
         }
     }
 }
+
+/// What the downloadable packs show for the functions of Tablion, by pack.
+pub const DOWNLOAD_MAPPINGS: &[(&str, &str)] = &[
+    (
+        "bootstrap-icons",
+        include_str!("../icons/bootstrap-icons.jsonc"),
+    ),
+    ("lucide", include_str!("../icons/lucide.jsonc")),
+    ("tabler", include_str!("../icons/tabler.jsonc")),
+];
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn every_download_has_the_functions_of_tablion() {
+        for pack in kit_iconpacks::DOWNLOADS {
+            let (_, text) = DOWNLOAD_MAPPINGS
+                .iter()
+                .find(|(id, _)| *id == pack.id)
+                .unwrap_or(&("", ""));
+            for line in MAPPING.lines().filter(|l| l.trim().starts_with('"')) {
+                let function = line.split('"').nth(1).unwrap_or_default();
+                assert!(
+                    text.contains(&format!("\"{function}\": \"{}:", pack.id)),
+                    "{}: {function}",
+                    pack.id
+                );
+            }
+        }
+    }
+}

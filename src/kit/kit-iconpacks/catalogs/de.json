@@ -95,5 +95,11 @@
   "iconfn.window.close": "Fenster schließen",
   "iconfn.window.maximize": "Fenster maximieren",
   "iconfn.window.minimize": "Fenster minimieren",
-  "iconfn.window.restore": "Fenster wiederherstellen"
+  "iconfn.window.restore": "Fenster wiederherstellen",
+  "iconpacks.download.title": "Herunterladen",
+  "iconpacks.download.hint": "Aus dem Internet, in fester Version und mit Prüfsumme. Eine Zuordnung für die Oberfläche ist dabei.",
+  "iconpacks.download": "Herunterladen",
+  "iconpacks.downloading": "„{name}“ wird heruntergeladen…",
+  "iconpacks.error.download": "Das Herunterladen hat nicht geklappt: {reason}",
+  "iconpacks.error.checksum": "Die heruntergeladene Datei ist nicht die erwartete (Prüfsumme). Sie wurde verworfen."
 }

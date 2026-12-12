@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use kit_app::egui;
 
-use crate::{AddError, Library, Page};
+use crate::{AddError, DOWNLOADS, Download, Library, Page};
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#;
 
@@ -245,6 +245,99 @@ fn the_mapping_page_draws() {
             .clear();
     }
     assert!(!page.dirty());
+}
+
+#[test]
+fn every_download_is_safe_to_take_and_maps_all_functions_of_the_kit() {
+    let functions = kit_icons::names();
+    for pack in DOWNLOADS {
+        assert!(pack.url.starts_with("https://") && pack.url.contains(pack.version));
+        assert!(pack.url.ends_with(".zip") || pack.url.ends_with(".tgz"));
+        assert_eq!(pack.sha256.len(), 64);
+        let mapping: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&kit_jsonc::to_json(pack.mapping)).unwrap();
+        let prefix = format!("{}:", pack.id);
+        assert!(
+            mapping.values().all(|t| t.starts_with(&prefix)),
+            "{}",
+            pack.id
+        );
+        for function in functions.iter().filter(|f| !f.starts_with("test.")) {
+            assert!(mapping.contains_key(*function), "{}: {function}", pack.id);
+        }
+    }
+}
+
+#[test]
+fn a_downloaded_archive_is_checked_before_it_is_taken() {
+    let temp = Temp::new("archive");
+    temp.file("tree/package/icons/outline/star.svg", SVG);
+    temp.file("tree/package/icons/filled/moon.svg", SVG);
+    temp.file("tree/package/LICENSE", "free");
+    let archive = temp.0.join("a.tgz");
+    let made = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(temp.0.join("tree"))
+        .arg("package")
+        .status();
+    let sum = std::process::Command::new("sha256sum")
+        .arg(&archive)
+        .output();
+    let (Ok(made), Ok(sum)) = (made, sum) else {
+        return;
+    };
+    if !made.success() {
+        return;
+    }
+    let sum = String::from_utf8_lossy(&sum.stdout);
+    let mut pack = Download {
+        id: "made",
+        name: "Made",
+        version: "1",
+        license: "MIT",
+        url: "https://example.invalid/made-1.tgz",
+        sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        folder: "package/icons/outline",
+        mapping: "{}",
+    };
+    let library = temp.library();
+    assert!(matches!(
+        library.add_archive(&pack, &archive, &[]),
+        Err(AddError::Checksum)
+    ));
+    assert!(library.load().is_empty());
+
+    pack.sha256 = Box::leak(
+        sum.split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+            .into_boxed_str(),
+    );
+    let loaded = library.add_archive(&pack, &archive, &[]).unwrap();
+    assert_eq!((loaded.info.name.as_str(), loaded.info.icons), ("Made", 1));
+    assert_eq!(loaded.info.license.as_deref(), Some("MIT"));
+    assert!(temp.0.join("library/made/LICENSE").exists());
+    let left = fs::read_dir(temp.0.join("library")).unwrap().count();
+    assert_eq!(left, 1, "no working folders stay behind");
+}
+
+#[test]
+fn a_shipped_mapping_makes_a_pack_fit_for_the_interface() {
+    let temp = Temp::new("shipped");
+    let ctx = egui::Context::default();
+    let mut page = Page::new(temp.library());
+    page.extend("shipped-pack", r#"{ "test.shipped": "shipped-pack:star" }"#);
+    page.add(&ctx, temp.source("shipped-pack"));
+    wait(&mut page);
+    page.pending_for_test("shipped-pack");
+    page.apply(&ctx);
+    assert_eq!(page.chosen(), Some("shipped-pack"));
+    assert!(kit_icons::svg("test.shipped").is_some());
+    // Nothing of it is written into the pack.
+    assert!(!temp.0.join("library/shipped-pack/mapping.jsonc").exists());
 }
 
 #[test]

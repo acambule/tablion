@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use kit_app::egui::{self, Ui};
 use kit_app::{t, tf};
 
+use crate::catalog::{DOWNLOADS, Download};
 use crate::editor::Editor;
 use crate::library::{AddError, Info, Library, Loaded, Mapping};
 
@@ -36,6 +37,10 @@ pub struct Page {
     /// The user's changes to the mapping, as saved.
     pub(crate) user: Mapping,
     pub(crate) editor: Editor,
+    /// The mappings that come with the downloadable packs, by pack.
+    shipped: BTreeMap<String, Mapping>,
+    /// The packs there are with their icons, listed again after one came or went.
+    listed: Option<Vec<(&'static str, Vec<&'static str>)>>,
     /// The pack that draws the interface.
     chosen: Option<String>,
     /// What the user picked on the page and has not applied yet.
@@ -54,6 +59,11 @@ impl Page {
             packs: BTreeMap::new(),
             user: Mapping::new(),
             editor: Editor::default(),
+            shipped: DOWNLOADS
+                .iter()
+                .map(|d| (d.id.to_owned(), parse(d.mapping)))
+                .collect(),
+            listed: None,
             chosen: None,
             pending: None,
             message: None,
@@ -61,6 +71,29 @@ impl Page {
             sender,
             receiver,
         }
+    }
+
+    /// Adds to the mapping that comes with a downloadable pack, for the functions of an
+    /// application (the content of a mapping file). Call it before [`Self::load`].
+    pub fn extend(&mut self, pack: &str, text: &str) {
+        self.shipped
+            .entry(pack.to_owned())
+            .or_default()
+            .extend(parse(text));
+    }
+
+    /// What the mapping of a pack says without the user's entries.
+    pub(crate) fn shipped(&self, pack: &str) -> Option<&Mapping> {
+        self.shipped.get(pack)
+    }
+
+    /// The mapping of a pack as it takes effect: what comes with it, and what was set up.
+    fn effective(&self, id: &str) -> Mapping {
+        let mut mapping = self.shipped.get(id).cloned().unwrap_or_default();
+        if let Some(pack) = self.packs.get(id) {
+            mapping.extend(pack.mapping.clone());
+        }
+        mapping
     }
 
     /// Runs `work` on a thread of its own and wakes the window when it is done.
@@ -104,6 +137,7 @@ impl Page {
                 Report::Added(Err(e)) => self.message = Some(error_text(&e)),
                 Report::Removed(id, Ok(())) => {
                     kit_icons::remove_pack(&id);
+                    self.listed = None;
                     self.packs.remove(&id);
                     self.editor.forget(&id);
                     if self.chosen.as_deref() == Some(&id) {
@@ -152,17 +186,22 @@ impl Page {
                 .and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),
         };
-        self.packs.insert(id, kept);
+        self.packs.insert(id.clone(), kept);
+        self.listed = None;
+        let mapped = !self.effective(&id).is_empty();
+        if let Some(pack) = self.packs.get_mut(&id) {
+            pack.info.mapped = mapped;
+        }
     }
 
     /// Lets the pack `id` draw the interface (`None`: the standard icons).
     fn activate(&mut self, id: Option<String>) {
-        let mapping = id
+        let text = id
             .as_ref()
-            .and_then(|id| self.packs.get(id))
-            .map(|p| &p.mapping)
-            .filter(|m| !m.is_empty());
-        let text = mapping.and_then(|m| serde_json::to_string(m).ok());
+            .filter(|id| self.packs.contains_key(*id))
+            .map(|id| self.effective(id))
+            .filter(|m| !m.is_empty())
+            .and_then(|m| serde_json::to_string(&m).ok());
         // What the mapping names and the pack does not have comes from the standard icons.
         let _ = kit_icons::set_chosen_mapping(text.as_deref());
         self.chosen = id.filter(|_| text.is_some());
@@ -209,7 +248,10 @@ impl Page {
                 Some(id) => {
                     if let Some(pack) = self.packs.get_mut(id) {
                         pack.mapping = mapping.clone();
-                        pack.info.mapped = !mapping.is_empty();
+                    }
+                    let mapped = !self.effective(id).is_empty();
+                    if let Some(pack) = self.packs.get_mut(id) {
+                        pack.info.mapped = mapped;
                     }
                 }
             }
@@ -262,6 +304,15 @@ impl Page {
                 Some(source) => Report::Added(library.add(&source, &taken).map(Box::new)),
                 None => Report::Nothing,
             }
+        });
+    }
+
+    /// Gets a pack of the list from the net.
+    fn download(&mut self, ctx: &egui::Context, pack: &'static Download) {
+        let taken = taken();
+        self.message = Some(tf("iconpacks.downloading", &[("name", pack.name)]));
+        self.spawn(ctx, move |library| {
+            Report::Added(library.download(pack, &taken).map(Box::new))
         });
     }
 
@@ -320,6 +371,7 @@ impl Page {
         self.message_row(ui);
         ui.add_space(4.0);
         ui.weak(t("iconpacks.hint"));
+        self.offers(ui);
     }
 
     pub(crate) fn message_row(&self, ui: &mut Ui) {
@@ -359,14 +411,51 @@ impl Page {
         }
     }
 
+    /// The packs that can be downloaded and are not there yet.
+    fn offers(&mut self, ui: &mut Ui) {
+        let missing: Vec<&'static Download> = DOWNLOADS
+            .iter()
+            .filter(|d| !self.packs.contains_key(d.id))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        ui.add_space(12.0);
+        ui.strong(t("iconpacks.download.title"));
+        ui.weak(t("iconpacks.download.hint"));
+        ui.add_space(4.0);
+        let mut wanted = None;
+        egui::Grid::new("iconpacks.offers")
+            .num_columns(4)
+            .spacing([16.0, 8.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for pack in missing {
+                    ui.strong(pack.name).on_hover_text(pack.url);
+                    ui.weak(pack.version);
+                    ui.weak(pack.license);
+                    let button = egui::Button::new(t("iconpacks.download"));
+                    if ui.add_enabled(!self.busy(), button).clicked() {
+                        wanted = Some(pack);
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(pack) = wanted {
+            self.download(&ui.ctx().clone(), pack);
+        }
+    }
+
     fn list(&mut self, ui: &mut Ui) {
         let mut remove = None;
+        let listed = self.listed.take().unwrap_or_else(kit_icons::packs);
         egui::Grid::new("iconpacks.list")
             .num_columns(4)
             .spacing([16.0, 8.0])
             .striped(true)
             .show(ui, |ui| {
-                for (pack, names) in kit_icons::packs() {
+                for (pack, names) in &listed {
+                    let pack = *pack;
                     let own = self.packs.get(pack);
                     let title = own.map_or(pack, |p| p.info.name.as_str());
                     let label = ui.strong(title);
@@ -380,7 +469,7 @@ impl Page {
                     } else {
                         count
                     });
-                    preview(ui, pack, &names);
+                    preview(ui, pack, names);
                     if own.is_some() {
                         if ui
                             .add_enabled(!self.busy(), egui::Button::new(t("iconpacks.remove")))
@@ -394,6 +483,7 @@ impl Page {
                     ui.end_row();
                 }
             });
+        self.listed = Some(listed);
         if let Some(id) = remove {
             self.remove(&ui.ctx().clone(), id);
         }
@@ -415,6 +505,11 @@ fn preview(ui: &mut Ui, pack: &str, names: &[&str]) {
     }
 }
 
+/// A mapping file as it is read; one that cannot be read says nothing.
+fn parse(text: &str) -> Mapping {
+    serde_json::from_str(&kit_jsonc::to_json(text)).unwrap_or_default()
+}
+
 /// The ids in use: a new pack must not take one of them.
 fn taken() -> Vec<String> {
     kit_icons::packs()
@@ -429,6 +524,8 @@ fn error_text(error: &AddError) -> String {
         AddError::NoIcons => t("iconpacks.error.empty").to_owned(),
         AddError::Exists(id) => tf("iconpacks.error.exists", &[("name", id)]),
         AddError::Unzip(reason) => tf("iconpacks.error.unzip", &[("reason", reason)]),
+        AddError::Download(reason) => tf("iconpacks.error.download", &[("reason", reason)]),
+        AddError::Checksum => t("iconpacks.error.checksum").to_owned(),
         AddError::Io(e) => tf("iconpacks.failed", &[("reason", &e.to_string())]),
     }
 }

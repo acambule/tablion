@@ -95,5 +95,11 @@
   "iconfn.window.close": "Close window",
   "iconfn.window.maximize": "Maximize window",
   "iconfn.window.minimize": "Minimize window",
-  "iconfn.window.restore": "Restore window"
+  "iconfn.window.restore": "Restore window",
+  "iconpacks.download.title": "Download",
+  "iconpacks.download.hint": "From the net, in a fixed version with its checksum. A mapping for the interface comes along.",
+  "iconpacks.download": "Download",
+  "iconpacks.downloading": "Downloading “{name}”…",
+  "iconpacks.error.download": "The download did not work: {reason}",
+  "iconpacks.error.checksum": "The downloaded file is not the expected one (checksum). It was discarded."
 }

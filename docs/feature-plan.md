@@ -277,6 +277,10 @@ Reihenfolge:
 
 **Stand (12.12.2026), Teil 3 (Zuordnungs-Editor):** Seite „Einstellungen → Benutzeroberfläche → Icon-Zuordnung“. Bearbeitet werden entweder „Meine Änderungen“ (`~/.config/tablion/icons.jsonc`, gelten über jedem Paket) oder die Zuordnung eines eigenen Pakets (`mapping.jsonc` im Paket, gilt für alle Kit-Anwendungen). Je Funktion: Vorschau, „Ändern…“ (Icon-Auswahl nur mit Paketen) und „Zurücksetzen“; wirksam mit „OK“ oder „Anwenden“, ohne Neustart. Ein Paket wird mit der ersten Zuordnung für die Oberfläche wählbar. Eine von Hand geschriebene Datei wird vor dem ersten Überschreiben als `.bak` daneben gelegt; „Zurücksetzen“ in Tablion legt `icons.jsonc` mit beiseite. Die Namen der Funktionen stehen als `iconfn.<funktion>` in den Katalogen. Kit: `kit-icons` 0.11, `kit-iconpicker` 0.3, `kit-iconpacks` 0.2.
 
+**Stand (12.12.2026), Teil 4 (Herunterladen):** Unter „Icon-Pakete → Herunterladen“ stehen Bootstrap Icons 1.13.2 (MIT), Lucide 1.91.0 (ISC) und Tabler Icons 3.57.0 (MIT, Umriss-Variante). Die Liste steht fest in `kit-iconpacks` (Adresse, Version, SHA-256, Lizenz); geladen wird mit `curl` nur über `https`, geprüft mit `sha256sum`, entpackt mit `unzip` oder `tar`. Die Zuordnungen liefern wir mit, für die Kit-Funktionen in der Crate, für die Seitenleiste in `app/icons/<paket>.jsonc`. Sie liegen als eigene Schicht unter den Einträgen des Nutzers und werden nicht ins Paket geschrieben; so kommen Korrekturen mit Updates an. Die Pakete selbst werden nicht mit Tablion verteilt. Bei einer neuen Paketversion sind Adresse, Prüfsumme und Iconnamen neu zu prüfen. RPM: `curl` und `unzip` als „Recommends“. Kit: `kit-iconpacks` 0.3.
+
+Damit ist Phase 9 umgesetzt. Offen bleiben die farbige Darstellung und Kennzeichnung farbiger Pakete.
+
 ### Nicht im Umfang: Remote
 
 OneDrive, Remote-Clouds, Dateizuordnungen für Remote-Dateien und die Office-Web-Bearbeitung werden vorerst weder gebaut noch vorbereitet. `Location` bleibt ein Enum, damit sich der Bereich später ergänzen lässt. Eingebundene Netzlaufwerke (NFS, SMB, FUSE) sind normale lokale Pfade und bleiben unterstützt.

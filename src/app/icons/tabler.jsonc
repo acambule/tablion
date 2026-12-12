@@ -1,0 +1,15 @@
+// The functions of Tablion in the downloadable pack "tabler" (see kit_iconpacks).
+{
+  "place.cloud": "tabler:cloud",
+  "place.code": "tabler:code",
+  "place.desktop": "tabler:device-desktop",
+  "place.documents": "tabler:file-text",
+  "place.downloads": "tabler:download",
+  "place.drive": "tabler:server",
+  "place.home": "tabler:home",
+  "place.music": "tabler:music",
+  "place.pictures": "tabler:photo",
+  "place.star": "tabler:star",
+  "place.usb": "tabler:usb",
+  "place.videos": "tabler:video"
+}
