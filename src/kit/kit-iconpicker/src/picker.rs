@@ -33,6 +33,8 @@ pub enum Outcome {
 enum Tab {
     Theme,
     Application,
+    /// The icons of the packs, see [`kit_icons`].
+    Packs,
     Own,
 }
 
@@ -45,6 +47,10 @@ pub struct IconPicker {
     query: Query,
     /// The kind of theme icons shown; empty for all.
     category: String,
+    /// The pack shown; empty for all.
+    pack: String,
+    /// The icons of that pack, listed when the dialog is opened and when the pack changes.
+    packed: Arc<Vec<Entry>>,
     size: f32,
     reset: Option<String>,
     browse: Option<Receiver<Option<PathBuf>>>,
@@ -57,7 +63,11 @@ impl IconPicker {
     /// The dialog with `value` chosen (empty for none).
     pub fn new(value: impl Into<String>) -> Self {
         let value = value.into();
-        let tab = if kit_icons::svg(&value).is_some() {
+        // "pack:icon" is an icon of a pack, any other name the icon of a function.
+        let pack = pack_of(&value).unwrap_or_default();
+        let tab = if !pack.is_empty() {
+            Tab::Packs
+        } else if kit_icons::svg(&value).is_some() {
             Tab::Application
         } else {
             Tab::Theme
@@ -68,6 +78,8 @@ impl IconPicker {
             tab,
             query: Query::default(),
             category: String::new(),
+            pack,
+            packed: Arc::default(),
             size: 24.0,
             reset: None,
             browse: None,
@@ -91,6 +103,11 @@ impl IconPicker {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn shows_pack(&self, pack: &str) -> bool {
+        self.tab == Tab::Packs && self.pack == pack && !self.packed.is_empty()
+    }
+
     /// Draws the dialog. `Some` once it is left.
     pub fn show(&mut self, ctx: &Context) -> Option<Outcome> {
         let shared = Store::of(ctx);
@@ -100,6 +117,7 @@ impl IconPicker {
             if !self.opened {
                 self.opened = true;
                 store.forget_listing();
+                self.packed = Arc::new(pack_entries(&self.pack));
             }
             store.listing(ctx, &self.query)
         };
@@ -228,6 +246,11 @@ impl IconPicker {
                 Some(count(&application)),
             ),
             (
+                Tab::Packs,
+                "iconpicker.tab.packs",
+                Some(count(&self.packed)),
+            ),
+            (
                 Tab::Own,
                 "iconpicker.tab.own",
                 listing.map(|l| count(&l.own)),
@@ -250,6 +273,9 @@ impl IconPicker {
             ui.spacing_mut().interact_size.y = 26.0;
             if self.tab == Tab::Theme {
                 self.theme_controls(ui, listing);
+            }
+            if self.tab == Tab::Packs {
+                self.pack_controls(ui);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(tf(
@@ -302,6 +328,30 @@ impl IconPicker {
             });
     }
 
+    fn pack_controls(&mut self, ui: &mut Ui) {
+        let all = t("iconpicker.packs.all");
+        let shown = if self.pack.is_empty() {
+            all
+        } else {
+            &self.pack
+        };
+        let before = self.pack.clone();
+        let mut pack = self.pack.clone();
+        egui::ComboBox::from_id_salt("kit_iconpicker_pack")
+            .selected_text(shown)
+            .width(170.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut pack, String::new(), all);
+                for (name, _) in kit_icons::packs() {
+                    ui.selectable_value(&mut pack, name.to_owned(), name);
+                }
+            });
+        if pack != before {
+            self.packed = Arc::new(pack_entries(&pack));
+            self.pack = pack;
+        }
+    }
+
     fn application(&self) -> Vec<Entry> {
         kit_icons::IconManager::new()
             .names()
@@ -314,8 +364,10 @@ impl IconPicker {
     /// double click.
     fn grid(&mut self, ui: &mut Ui, listing: Option<&Arc<Listing>>, height: f32) -> bool {
         let application = self.application();
+        let packed = Arc::clone(&self.packed);
         let entries: &[Entry] = match (self.tab, listing) {
             (Tab::Application, _) => &application,
+            (Tab::Packs, _) => &packed,
             (Tab::Theme, Some(listing)) => &listing.theme,
             (Tab::Own, Some(listing)) => &listing.own,
             (_, None) => &[],
@@ -332,7 +384,7 @@ impl IconPicker {
             found.sort_by_key(|e| (e.needle != needle, !e.needle.starts_with(&needle)));
         }
         let cell = self.size + PADDING;
-        let loading = listing.is_none() && self.tab != Tab::Application;
+        let loading = listing.is_none() && matches!(self.tab, Tab::Theme | Tab::Own);
         let columns = ((ui.available_width() / cell).floor() as usize).max(1);
         let mut twice = false;
         let mut under_pointer = None;
@@ -418,6 +470,36 @@ impl IconPicker {
         let square = Rect::from_center_size(rect.center(), vec2(self.size, self.size));
         paint(ui, &entry.value, square, color);
     }
+}
+
+/// The pack of a value `"pack:icon"`, if there is such an icon.
+fn pack_of(value: &str) -> Option<String> {
+    let (pack, name) = value.split_once(':')?;
+    kit_icons::packs()
+        .iter()
+        .any(|(p, names)| *p == pack && names.contains(&name))
+        .then(|| pack.to_owned())
+}
+
+/// The icons of `pack`, or of all packs if it is empty.
+fn pack_entries(pack: &str) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    for (own, names) in kit_icons::packs() {
+        if !pack.is_empty() && own != pack {
+            continue;
+        }
+        for name in names {
+            // With all packs, the pack is part of what is shown.
+            let value = format!("{own}:{name}");
+            let shown = if pack.is_empty() {
+                value.clone()
+            } else {
+                name.to_owned()
+            };
+            entries.push(Entry::new(shown, value, String::new()));
+        }
+    }
+    entries
 }
 
 fn category_name(category: &str) -> String {

@@ -203,6 +203,11 @@ pub const GROUPS: &[SettingsGroup] = &[
                 items: &["Appearance", "Keyboard shortcuts"],
                 titled: false,
             },
+            SettingsTab {
+                id: "iconpacks",
+                items: &["iconpacks"],
+                titled: false,
+            },
         ],
     },
     SettingsGroup {

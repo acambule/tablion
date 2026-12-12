@@ -384,6 +384,8 @@
   "settings.tab.session": "Session and reset",
   "settings.tab.window": "Window",
   "settings.tab.appearance": "Appearance",
+  "settings.tab.iconpacks": "Icon packs",
+  "settings.category.iconpacks": "Icon packs",
   "settings.tab.files": "Files",
   "settings.tab.programs": "Programs",
   "choice.group_creation_behavior.default_tab": "One tab like the one shown",

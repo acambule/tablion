@@ -10,8 +10,9 @@ kit-fileops 0.7.0 e31e2b5c039497c3
 kit-fileview 0.14.5 49d651d98a3951d8
 kit-fs 0.10.0 15d8a04cb327146e
 kit-i18n 0.1.0 7b97203b6403e04a
-kit-iconpicker 0.1.0 be55c88a882ff2df
-kit-icons 0.9.0 7f3b3053b298f9b7
+kit-iconpacks 0.1.0 ef317beb24920eb8
+kit-iconpicker 0.2.0 a85de0a8f6d7548d
+kit-icons 0.10.0 1715eb5d22f47391
 kit-instance 0.1.0 83ae19ccd552de78
 kit-jsonc 0.1.0 fc1600962b257396
 kit-keymap 0.1.0 baec0f5d8943566a

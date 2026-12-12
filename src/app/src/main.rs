@@ -33,6 +33,7 @@ fn main() -> kit_app::eframe::Result {
     let mut app = application::Tablion::new(None, loaded, store)
         .with_arguments(folders.clone())
         .with_places(places, dirs, places_store, may_save)
+        .with_icon_packs(icon_packs())
         .with_journal(kit_settings::state_dir().map(|d| d.join("journal")));
     if let Some((config, store, may_save)) = saved_tools() {
         app = app.with_tools(config, store, may_save);
@@ -45,6 +46,15 @@ fn main() -> kit_app::eframe::Result {
         Err(e) => eprintln!("single instance is off: {e}"),
     }
     kit_app::run(identity::IDENTITY, app)
+}
+
+/// The folder of the icon packs and the file of the chosen one.
+fn icon_packs() -> Option<kit_iconpacks::Library> {
+    let choice = kit_settings::config_dir()?.join("iconpack");
+    Some(kit_iconpacks::Library::new(
+        kit_iconpacks::Library::shared_root()?,
+        choice,
+    ))
 }
 
 /// The groups of the last session, read before the window opens: nothing waits for this yet.

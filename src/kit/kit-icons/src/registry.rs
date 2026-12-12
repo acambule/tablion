@@ -1,15 +1,16 @@
 //! Which picture stands for which function.
 //!
 //! The code asks for a function (`"edit.cut"`, `"tab.close"`, ...). A mapping says which icon of
-//! which pack that is (`"kit:cut"`). There are three layers of mappings, the later one wins: the
-//! one of the kit, the one of the application, the one of the user. A function whose entry names
+//! which pack that is (`"kit:cut"`). There are four layers of mappings, the later one wins: the
+//! one of the kit, the one of the application, the one of the pack the user chose, and the user's
+//! own. A function whose entry names
 //! an icon that does not exist takes the one of the layer below, so nothing is left without a
 //! picture.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, PoisonError, RwLock};
 
-use crate::packs;
+use crate::bundled;
 
 /// The mapping of the kit.
 const KIT_MAPPING: &str = include_str!("../mapping.jsonc");
@@ -25,13 +26,14 @@ struct Registry {
     icons: HashMap<(&'static str, &'static str), &'static str>,
     kit: Mapping,
     app: Mapping,
+    chosen: Mapping,
     user: Mapping,
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(|| {
     let mut registry = Registry::default();
-    registry.add_pack("codicons", packs::CODICONS);
-    registry.add_pack("kit", packs::KIT);
+    registry.add_pack("codicons", bundled::CODICONS);
+    registry.add_pack("kit", bundled::KIT);
     // The file is part of the crate; a test makes sure it can be read and resolves.
     registry.kit = parse(KIT_MAPPING).unwrap_or_default();
     RwLock::new(registry)
@@ -64,8 +66,13 @@ impl Registry {
         self.icons.get(&(pack, name)).copied()
     }
 
+    /// The layers, the strongest first.
+    fn layers(&self) -> [&Mapping; 4] {
+        [&self.user, &self.chosen, &self.app, &self.kit]
+    }
+
     fn resolve(&self, function: &str) -> Option<&'static str> {
-        [&self.user, &self.app, &self.kit]
+        self.layers()
             .into_iter()
             .find_map(|layer| self.icon(layer.get(function)?))
     }
@@ -92,6 +99,50 @@ fn write() -> std::sync::RwLockWriteGuard<'static, Registry> {
 /// that was added before are replaced.
 pub fn register_pack(pack: &'static str, icons: &[(&'static str, &'static str)]) {
     write().add_pack(pack, icons);
+}
+
+/// Adds a pack read at run time (from files of the user). The texts are kept for as long as the
+/// program runs, so add a pack once, not on every frame.
+pub fn add_pack(pack: &str, icons: &[(String, String)]) {
+    let pack = leak(pack);
+    let icons: Vec<(&'static str, &'static str)> = icons
+        .iter()
+        .map(|(name, source)| (leak(name), leak(source)))
+        .collect();
+    write().add_pack(pack, &icons);
+}
+
+/// Takes a pack away again. Mapping entries that name its icons fall back to the layer below.
+pub fn remove_pack(pack: &str) {
+    write().icons.retain(|(p, _), _| *p != pack);
+}
+
+/// The packs there are, each with the names of its icons, both sorted. The icons an application
+/// registered one by one are no pack.
+pub fn packs() -> Vec<(&'static str, Vec<&'static str>)> {
+    let registry = read();
+    let mut packs: BTreeMap<&'static str, Vec<&'static str>> = BTreeMap::new();
+    for &(pack, name) in registry.icons.keys() {
+        if pack != APP_PACK {
+            packs.entry(pack).or_default().push(name);
+        }
+    }
+    packs
+        .into_iter()
+        .map(|(pack, mut names)| {
+            names.sort_unstable();
+            (pack, names)
+        })
+        .collect()
+}
+
+/// Sets the mapping of the pack the user chose for the interface (`None`: the standard icons).
+pub fn set_chosen_mapping(text: Option<&str>) -> Result<Vec<String>, String> {
+    let mapping = text.map(parse).transpose()?.unwrap_or_default();
+    let mut registry = write();
+    let problems = registry.unresolved(&mapping);
+    registry.chosen = mapping;
+    Ok(problems)
 }
 
 /// Adds the mapping of the application (the content of a mapping file) to what is there. Entries
@@ -129,7 +180,8 @@ pub fn register(icons: &[(&'static str, &'static str)]) {
 /// Every function that has an icon, sorted.
 pub fn names() -> Vec<&'static str> {
     let registry = read();
-    let mut names: Vec<&'static str> = [&registry.user, &registry.app, &registry.kit]
+    let mut names: Vec<&'static str> = registry
+        .layers()
         .into_iter()
         .flat_map(|layer| layer.keys().copied())
         .filter(|function| registry.resolve(function).is_some())
@@ -139,9 +191,10 @@ pub fn names() -> Vec<&'static str> {
     names
 }
 
-/// The SVG source for a function.
-pub fn svg(function: &str) -> Option<&'static str> {
-    read().resolve(function)
+/// The SVG source for a function, or for one icon of a pack named as `"pack:icon"`.
+pub fn svg(name: &str) -> Option<&'static str> {
+    let registry = read();
+    registry.resolve(name).or_else(|| registry.icon(name))
 }
 
 #[cfg(test)]

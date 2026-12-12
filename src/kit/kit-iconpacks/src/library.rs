@@ -1,0 +1,343 @@
+//! The packs on disk. Everything here reads or writes files: call it from a thread of its own.
+//!
+//! ```text
+//! <root>/<id>/icons/<name>.svg
+//! <root>/<id>/pack.jsonc       { "name": "...", "license": "..." }   (optional)
+//! <root>/<id>/mapping.jsonc    function to icon                       (optional)
+//! <root>/<id>/LICENSE*                                                (optional)
+//! ```
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+/// Larger files are no icons.
+const MAX_BYTES: u64 = 256 * 1024;
+/// More icons than any pack has; a folder with more is not one.
+const MAX_ICONS: usize = 20_000;
+/// How deep the icons of a pack may lie.
+const DEPTH: usize = 6;
+/// Names of packs the applications themselves bring along.
+const RESERVED: [&str; 3] = ["codicons", "kit", "app"];
+
+/// What is known about a pack of the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info {
+    pub id: String,
+    pub name: String,
+    /// What the pack says about its license, else the name of its license file.
+    pub license: Option<String>,
+    pub icons: usize,
+    /// It has a mapping and can draw the interface.
+    pub mapped: bool,
+}
+
+/// A pack with its pictures, ready to be registered.
+#[derive(Clone, Debug)]
+pub struct Loaded {
+    pub info: Info,
+    /// Name and SVG source.
+    pub icons: Vec<(String, String)>,
+    /// The mapping file, each target with the name of the pack.
+    pub mapping: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum AddError {
+    /// Neither a folder nor a ZIP file.
+    NotASource,
+    /// There is no SVG file in it.
+    NoIcons,
+    /// A pack of this name is there already, or it is one of the applications'.
+    Exists(String),
+    /// `unzip` is missing or could not read the file.
+    Unzip(String),
+    Io(io::Error),
+}
+
+impl From<io::Error> for AddError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+/// The folder of the packs and the file in which an application keeps which one it chose.
+#[derive(Clone, Debug)]
+pub struct Library {
+    root: PathBuf,
+    choice: PathBuf,
+}
+
+impl Library {
+    pub fn new(root: PathBuf, choice: PathBuf) -> Self {
+        Self { root, choice }
+    }
+
+    /// The folder all applications of the kit share: `<data>/kit-iconpacks`.
+    pub fn shared_root() -> Option<PathBuf> {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+        Some(data.join("kit-iconpacks"))
+    }
+
+    /// The packs, sorted by id. What cannot be read is left out.
+    pub fn load(&self) -> Vec<Loaded> {
+        let mut ids: Vec<String> = fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|id| !id.starts_with('.') && !RESERVED.contains(&id.as_str()))
+            .collect();
+        ids.sort();
+        ids.iter().filter_map(|id| self.pack(id)).collect()
+    }
+
+    fn pack(&self, id: &str) -> Option<Loaded> {
+        let folder = self.root.join(id);
+        let mut icons = Vec::new();
+        for (name, file) in icon_files(&folder.join("icons")) {
+            if let Ok(source) = fs::read_to_string(&file)
+                && source.contains("<svg")
+            {
+                icons.push((name, source));
+            }
+        }
+        if icons.is_empty() {
+            return None;
+        }
+        let about = read_object(&folder.join("pack.jsonc"));
+        let mapping = read_mapping(&folder.join("mapping.jsonc"), id);
+        let text = |key: &str| about.get(key).and_then(Value::as_str).map(str::to_owned);
+        let info = Info {
+            id: id.to_owned(),
+            name: text("name").unwrap_or_else(|| id.to_owned()),
+            license: text("license").or_else(|| license_files(&folder).into_iter().next()),
+            icons: icons.len(),
+            mapped: mapping.is_some(),
+        };
+        Some(Loaded {
+            info,
+            icons,
+            mapping,
+        })
+    }
+
+    /// Adds the pack in a folder or a ZIP file. `taken` are the ids of the packs the application
+    /// has already.
+    pub fn add(&self, source: &Path, taken: &[String]) -> Result<Loaded, AddError> {
+        let id = id_of(source).ok_or(AddError::NotASource)?;
+        if RESERVED.contains(&id.as_str()) || taken.contains(&id) || self.root.join(&id).exists() {
+            return Err(AddError::Exists(id));
+        }
+        fs::create_dir_all(&self.root)?;
+        if source.is_dir() {
+            self.install(&id, source)?;
+        } else if source
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            let unpacked = self
+                .root
+                .join(format!(".unpack-{}-{id}", std::process::id()));
+            let done = unzip(source, &unpacked).and_then(|()| self.install(&id, &unpacked));
+            // What was unpacked is only a step on the way, whether it worked or not.
+            let _ = fs::remove_dir_all(&unpacked);
+            done?;
+        } else {
+            return Err(AddError::NotASource);
+        }
+        self.pack(&id).ok_or(AddError::NoIcons)
+    }
+
+    /// Copies what belongs to a pack from `source` into the library.
+    fn install(&self, id: &str, source: &Path) -> Result<(), AddError> {
+        let icons = icon_files(source);
+        if icons.is_empty() {
+            return Err(AddError::NoIcons);
+        }
+        // Built aside and moved into place, so that there is never half a pack.
+        let staging = self.root.join(format!(".add-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&staging);
+        let copy = || -> io::Result<()> {
+            fs::create_dir_all(staging.join("icons"))?;
+            for (name, file) in &icons {
+                fs::copy(file, staging.join("icons").join(format!("{name}.svg")))?;
+            }
+            // The files about the pack lie beside the icons or a few folders above them.
+            for folder in folders(source, 2) {
+                for name in ["pack.jsonc", "mapping.jsonc"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .chain(license_files(&folder))
+                {
+                    let (from, to) = (folder.join(&name), staging.join(&name));
+                    if is_plain_file(&from) && !to.exists() {
+                        fs::copy(from, to)?;
+                    }
+                }
+            }
+            fs::rename(&staging, self.root.join(id))
+        };
+        let done = copy();
+        if done.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        Ok(done?)
+    }
+
+    /// Removes a pack of the user with its files.
+    pub fn remove(&self, id: &str) -> io::Result<()> {
+        // Only a folder directly in the library: an id is a single name.
+        if id_of(Path::new(id)).as_deref() != Some(id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a pack"));
+        }
+        fs::remove_dir_all(self.root.join(id))
+    }
+
+    /// The pack the application chose for its interface.
+    pub fn chosen(&self) -> Option<String> {
+        let text = fs::read_to_string(&self.choice).ok()?;
+        Some(text.trim().to_owned()).filter(|id| !id.is_empty())
+    }
+
+    /// Keeps which pack was chosen; `None` for the standard icons.
+    pub fn choose(&self, id: Option<&str>) -> io::Result<()> {
+        if let Some(folder) = self.choice.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(&self.choice, id.unwrap_or_default())
+    }
+}
+
+/// The id of the pack in `source`: its file name, small letters, digits and dashes.
+fn id_of(source: &Path) -> Option<String> {
+    let name = source.file_name()?.to_string_lossy().to_lowercase();
+    let name = name.strip_suffix(".zip").unwrap_or(&name);
+    let mut id = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            id.push(c);
+        } else if !id.is_empty() && !id.ends_with('-') {
+            id.push('-');
+        }
+    }
+    let id = id.trim_end_matches('-').to_owned();
+    (!id.is_empty()).then_some(id)
+}
+
+/// A file itself, not a link to one: a link in a pack could point anywhere.
+fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES)
+}
+
+/// `folder` and the folders in it, down to `deeper`, the upper ones first. Links are not followed.
+fn folders(folder: &Path, deeper: usize) -> Vec<PathBuf> {
+    let mut found = vec![folder.to_owned()];
+    let mut level = vec![folder.to_owned()];
+    for _ in 0..deeper {
+        let mut next: Vec<PathBuf> = level
+            .iter()
+            .flat_map(|f| fs::read_dir(f).into_iter().flatten().flatten())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect();
+        next.sort();
+        found.extend(next.iter().cloned());
+        level = next;
+    }
+    found
+}
+
+/// The SVG files of a pack by name. Of several with one name, the one lying higher wins.
+fn icon_files(source: &Path) -> BTreeMap<String, PathBuf> {
+    let mut icons = BTreeMap::new();
+    for folder in folders(source, DEPTH) {
+        let mut files: Vec<PathBuf> = fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
+            .filter(|p| is_plain_file(p))
+            .collect();
+        files.sort();
+        for file in files {
+            if icons.len() >= MAX_ICONS {
+                return icons;
+            }
+            let name = file.file_stem().map(|s| s.to_string_lossy().into_owned());
+            // A colon separates the pack from the icon.
+            if let Some(name) = name.filter(|n| !n.contains(':')) {
+                icons.entry(name).or_insert(file);
+            }
+        }
+    }
+    icons
+}
+
+fn license_files(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| is_plain_file(&e.path()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            let upper = n.to_uppercase();
+            upper.starts_with("LICENSE") || upper.starts_with("LICENCE") || upper == "COPYING"
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn read_object(file: &Path) -> serde_json::Map<String, Value> {
+    fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&kit_jsonc::to_json(&text)).ok())
+        .unwrap_or_default()
+}
+
+/// The mapping of a pack, ready for [`kit_icons`]: a target without a pack is one of this pack.
+fn read_mapping(file: &Path, id: &str) -> Option<String> {
+    let mapping: serde_json::Map<String, Value> = read_object(file)
+        .into_iter()
+        .filter_map(|(function, target)| {
+            let target = target.as_str()?;
+            let target = if target.contains(':') {
+                target.to_owned()
+            } else {
+                format!("{id}:{target}")
+            };
+            Some((function, Value::String(target)))
+        })
+        .collect();
+    (!mapping.is_empty()).then(|| Value::Object(mapping).to_string())
+}
+
+/// Unpacks a ZIP file with the program of the system, which refuses paths that lead outside.
+fn unzip(file: &Path, into: &Path) -> Result<(), AddError> {
+    let output = Command::new("unzip")
+        .arg("-q")
+        .arg("-d")
+        .arg(into)
+        .arg(file)
+        .output()
+        .map_err(|e| AddError::Unzip(e.to_string()))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(AddError::Unzip(
+            said.lines().next().unwrap_or("").to_owned(),
+        ))
+    }
+}

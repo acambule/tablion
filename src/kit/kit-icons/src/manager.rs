@@ -4,10 +4,14 @@ use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions};
 
 use crate::{names, render, svg};
 
+/// The source a texture was made from (its address: sources live as long as the program) and
+/// the texture.
+type Cached = (Option<usize>, Option<TextureHandle>);
+
 /// Hands out white/alpha icon textures, rendered once per (icon, pixel size).
 #[derive(Default)]
 pub struct IconManager {
-    cache: HashMap<(String, u32), Option<TextureHandle>>,
+    cache: HashMap<(String, u32), Cached>,
     renders: usize,
 }
 
@@ -37,15 +41,18 @@ impl IconManager {
     pub fn texture(&mut self, ctx: &Context, name: &str, size_points: f32) -> Option<TextureId> {
         let px = (size_points * ctx.pixels_per_point()).round().max(1.0) as u32;
         let key = (name.to_owned(), px);
-        if !self.cache.contains_key(&key) {
-            let tex = self.load(ctx, name, px);
-            self.cache.insert(key.clone(), tex);
+        // A pack or a mapping may have changed: then another picture stands for the name.
+        let source = svg(name);
+        let fresh = |cached: &Cached| cached.0 == source.map(|s| s.as_ptr() as usize);
+        if !self.cache.get(&key).is_some_and(fresh) {
+            let tex = source.and_then(|source| self.load(ctx, name, source, px));
+            self.cache
+                .insert(key.clone(), (source.map(|s| s.as_ptr() as usize), tex));
         }
-        self.cache.get(&key)?.as_ref().map(TextureHandle::id)
+        self.cache.get(&key)?.1.as_ref().map(TextureHandle::id)
     }
 
-    fn load(&mut self, ctx: &Context, name: &str, px: u32) -> Option<TextureHandle> {
-        let source = svg(name)?;
+    fn load(&mut self, ctx: &Context, name: &str, source: &str, px: u32) -> Option<TextureHandle> {
         self.renders += 1;
         let raster = render(source, px).ok()?;
         let image = ColorImage::from_rgba_unmultiplied([raster.size, raster.size], &raster.rgba);

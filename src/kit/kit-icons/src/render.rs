@@ -20,8 +20,11 @@ pub fn render(svg: &str, px: u32) -> Result<Raster, String> {
 /// theme).
 pub fn render_color(svg: &str, px: u32) -> Result<Raster, String> {
     let px = px.clamp(1, 512);
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
-        .map_err(|e| format!("invalid SVG: {e}"))?;
+    // An icon is complete in itself: what it links to is not read, neither files nor data (packs
+    // come from others).
+    let mut options = usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    let tree = usvg::Tree::from_str(svg, &options).map_err(|e| format!("invalid SVG: {e}"))?;
     let mut pixmap = tiny_skia::Pixmap::new(px, px).ok_or("invalid size")?;
 
     let size = tree.size();

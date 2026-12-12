@@ -181,3 +181,25 @@ fn the_dialog_draws_and_reports_nothing_until_it_is_left() {
         .clear();
     assert_eq!(outcome, Some(crate::Outcome::Cancelled));
 }
+
+#[test]
+fn an_icon_of_a_pack_is_drawn_and_the_dialog_opens_on_the_packs() {
+    let ctx = Context::default();
+    let mut picker = crate::IconPicker::new("codicons:trash");
+    for _ in 0..3 {
+        let mut outcome = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            outcome = picker.show(ui.ctx());
+            crate::paint(
+                ui,
+                "codicons:trash",
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(16.0, 16.0)),
+                egui::Color32::WHITE,
+            );
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(outcome, None);
+    }
+    assert!(picker.shows_pack("codicons"));
+}

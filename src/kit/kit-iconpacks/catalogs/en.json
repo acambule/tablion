@@ -1,0 +1,19 @@
+{
+  "iconpacks.interface": "Icons of the interface",
+  "iconpacks.standard": "Standard",
+  "iconpacks.none_mapped": "Packs with a mapping of their own (mapping.jsonc) can be chosen for the interface.",
+  "iconpacks.count": "{count} icons",
+  "iconpacks.mapped": "with mapping",
+  "iconpacks.built_in": "included",
+  "iconpacks.remove": "Remove",
+  "iconpacks.add_folder": "Add folder…",
+  "iconpacks.add_zip": "Add ZIP…",
+  "iconpacks.hint": "A pack is a folder or a ZIP file with SVG icons. Its name becomes the name of the pack. Adding and removing take effect at once.",
+  "iconpacks.added": "Added the pack “{name}”.",
+  "iconpacks.removed": "Removed the pack “{name}”.",
+  "iconpacks.failed": "That did not work: {reason}",
+  "iconpacks.error.source": "That is neither a folder nor a ZIP file.",
+  "iconpacks.error.empty": "There are no SVG icons in it.",
+  "iconpacks.error.exists": "There is a pack “{name}” already.",
+  "iconpacks.error.unzip": "The ZIP file cannot be unpacked: {reason}"
+}

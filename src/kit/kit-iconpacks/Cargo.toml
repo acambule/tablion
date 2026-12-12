@@ -1,0 +1,12 @@
+[package]
+name = "kit-iconpacks"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kit-app = { path = "../kit-app" }
+kit-icons = { path = "../kit-icons" }
+kit-jsonc = { path = "../kit-jsonc" }
+rfd = "0.17"
+serde_json = "1"

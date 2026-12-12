@@ -318,6 +318,9 @@ pub struct Tablion {
     tools_draft: Option<Box<(tools::Config, Tools)>>,
     /// The page "External programs" of the settings.
     programs: crate::programs::Page,
+    /// The page "Icon packs" of the settings; `None` in tests, which leave the packs of the user
+    /// alone.
+    icon_packs: Option<kit_iconpacks::Page>,
     /// What the other program was last told about a drop at the pointer.
     drop_accepted: Option<bool>,
     /// The socket for later starts of the program; none in tests.
@@ -343,6 +346,7 @@ impl Default for Tablion {
         // The texts of the file table; the application brings no module that would.
         kit_fileview::register_catalogs();
         kit_iconpicker::register_catalogs();
+        kit_iconpacks::register_catalogs();
         kit_pathbar::register_catalogs();
         kit_workspaces_view::register_catalogs();
         let window: Arc<OnceLock<egui::Context>> = Arc::default();
@@ -393,6 +397,7 @@ impl Default for Tablion {
             tools_may_save: false,
             tools_draft: None,
             programs: crate::programs::Page::default(),
+            icon_packs: None,
             drop_accepted: None,
             #[cfg(test)]
             trashes_for_test: None,
@@ -473,6 +478,12 @@ impl Tablion {
         may_save: bool,
     ) -> Self {
         self.sidebar = Sidebar::new(places, dirs, store, may_save);
+        self
+    }
+
+    /// The icon packs of the user; they are read once the window is there.
+    pub fn with_icon_packs(mut self, library: Option<kit_iconpacks::Library>) -> Self {
+        self.icon_packs = library.map(kit_iconpacks::Page::new);
         self
     }
 
@@ -1175,6 +1186,8 @@ impl Tablion {
         }
         if let Some(config) = kit_settings::config_dir() {
             files.push(config.join("tools.json"));
+            // Only the choice: the packs are shared with other applications.
+            files.push(config.join("iconpack"));
         }
         self.tasks.spawn(Spec::lane("save"), move |job| {
             job.send(Report::ResetDone(tablion_core::reset::put_aside(&files)));
@@ -1240,6 +1253,13 @@ impl Tablion {
             ui.ctx().request_repaint();
         }
         self.tools_draft = Some(draft);
+    }
+
+    /// Whether the programs were set up differently and that is not applied yet.
+    fn programs_dirty(&self) -> bool {
+        self.tools_draft
+            .as_ref()
+            .is_some_and(|draft| draft.0 != self.tools_config)
     }
 
     /// Writes the setup of the programs on a task, and looks at the system again.
@@ -1467,13 +1487,18 @@ impl Application for Tablion {
     }
 
     fn settings_pages(&self) -> &'static [&'static str] {
-        &["programs", "data"]
+        &["iconpacks", "programs", "data"]
     }
 
     fn settings_page_ui(&mut self, page: &str, ui: &mut egui::Ui, cx: &mut Context<'_>) {
         match page {
             "data" => self.data_page(ui, cx),
             "programs" => self.programs_page(ui),
+            "iconpacks" => {
+                if let Some(page) = &mut self.icon_packs {
+                    page.ui(ui);
+                }
+            }
             _ => {}
         }
     }
@@ -1491,6 +1516,12 @@ impl Application for Tablion {
                 "programs.providers",
                 "programs.add",
             ],
+            "iconpacks" => &[
+                "iconpacks.interface",
+                "iconpacks.add_folder",
+                "iconpacks.add_zip",
+                "iconpacks.hint",
+            ],
             "data" => &[
                 "data.session",
                 "data.session.hint",
@@ -1506,13 +1537,18 @@ impl Application for Tablion {
     }
 
     fn settings_dirty(&self) -> bool {
-        self.tools_draft
-            .as_ref()
-            .is_some_and(|draft| draft.0 != self.tools_config)
+        self.programs_dirty()
+            || self
+                .icon_packs
+                .as_ref()
+                .is_some_and(kit_iconpacks::Page::dirty)
     }
 
     fn settings_apply(&mut self, _cx: &mut Context<'_>) {
-        if !self.settings_dirty() {
+        if let Some(page) = &mut self.icon_packs {
+            page.apply();
+        }
+        if !self.programs_dirty() {
             return;
         }
         if let Some(draft) = self.tools_draft.take() {
@@ -1524,6 +1560,9 @@ impl Application for Tablion {
     fn settings_closed(&mut self) {
         self.legacy_asked = false;
         self.reset_asked = false;
+        if let Some(page) = &mut self.icon_packs {
+            page.closed();
+        }
         if self.tools_draft.take().is_some() {
             self.programs.forget_drafts();
             // The page may have looked for programs that were not taken over.
@@ -1898,6 +1937,9 @@ impl Application for Tablion {
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let _ = self.window.set(cc.egui_ctx.clone());
         self.watch_volumes = true;
+        if let Some(page) = &mut self.icon_packs {
+            page.load(&cc.egui_ctx);
+        }
         self.look_for_tools();
         self.look_up_dialog_icon();
         if self.clipboard.is_none() {
@@ -1913,6 +1955,9 @@ impl Application for Tablion {
                 desk.set_options(&options);
             }
             self.options = options;
+        }
+        if let Some(page) = &mut self.icon_packs {
+            page.poll();
         }
         let now = Instant::now();
         if let Some(event) = self.sidebar.tick(ctx) {

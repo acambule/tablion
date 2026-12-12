@@ -1,0 +1,19 @@
+{
+  "iconpacks.interface": "Icons der Oberfläche",
+  "iconpacks.standard": "Standard",
+  "iconpacks.none_mapped": "Für die Oberfläche wählbar sind Pakete mit eigener Zuordnung (mapping.jsonc).",
+  "iconpacks.count": "{count} Icons",
+  "iconpacks.mapped": "mit Zuordnung",
+  "iconpacks.built_in": "mitgeliefert",
+  "iconpacks.remove": "Entfernen",
+  "iconpacks.add_folder": "Ordner hinzufügen…",
+  "iconpacks.add_zip": "ZIP hinzufügen…",
+  "iconpacks.hint": "Ein Paket ist ein Ordner oder eine ZIP-Datei mit SVG-Icons. Sein Name wird zum Namen des Pakets. Hinzufügen und Entfernen wirken sofort.",
+  "iconpacks.added": "Paket „{name}“ hinzugefügt.",
+  "iconpacks.removed": "Paket „{name}“ entfernt.",
+  "iconpacks.failed": "Das hat nicht geklappt: {reason}",
+  "iconpacks.error.source": "Das ist weder ein Ordner noch eine ZIP-Datei.",
+  "iconpacks.error.empty": "Darin sind keine SVG-Icons.",
+  "iconpacks.error.exists": "Ein Paket „{name}“ gibt es schon.",
+  "iconpacks.error.unzip": "Die ZIP-Datei lässt sich nicht entpacken: {reason}"
+}

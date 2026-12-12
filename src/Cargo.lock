@@ -215,6 +215,7 @@ dependencies = [
  "kit-fileops",
  "kit-fileview",
  "kit-fs",
+ "kit-iconpacks",
  "kit-iconpicker",
  "kit-icons",
  "kit-instance",
@@ -1801,8 +1802,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "kit-iconpicker"
+name = "kit-iconpacks"
 version = "0.1.0"
+dependencies = [
+ "kit-app",
+ "kit-icons",
+ "kit-jsonc",
+ "rfd",
+ "serde_json",
+]
+
+[[package]]
+name = "kit-iconpicker"
+version = "0.2.0"
 dependencies = [
  "kit-app",
  "kit-icons",
@@ -1813,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "kit-icons"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "egui",
  "kit-jsonc",

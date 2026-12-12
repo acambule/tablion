@@ -384,6 +384,8 @@
   "settings.tab.session": "Sitzung und Zurücksetzen",
   "settings.tab.window": "Fenster",
   "settings.tab.appearance": "Darstellung",
+  "settings.tab.iconpacks": "Icon-Pakete",
+  "settings.category.iconpacks": "Icon-Pakete",
   "settings.tab.files": "Dateien",
   "settings.tab.programs": "Programme",
   "choice.group_creation_behavior.default_tab": "Ein Tab wie der gezeigte",
