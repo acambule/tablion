@@ -1,6 +1,6 @@
 use kit_app::egui::{
-    self, Align2, Color32, Id, Key, LayerId, Order, Rect, Sense, Stroke, TextStyle, Ui, UiBuilder,
-    pos2, vec2,
+    self, Align2, Color32, Id, Key, LayerId, Order, Rect, Response, Sense, Stroke, TextStyle, Ui,
+    UiBuilder, pos2, vec2,
 };
 use kit_app::{egui::Visuals, t};
 use kit_workspaces::{Place, Slot, Split, Tab, TabId, Workspace, WorkspaceId, Workspaces};
@@ -118,6 +118,90 @@ pub struct WorkspacesView {
     pub tab_close_always: bool,
     /// Groups get a close sign too (drawn on the active group and on hover).
     pub group_close: bool,
+    /// What the context menu of a tab offers.
+    pub tab_menu: TabMenu,
+    /// Which entries the menu of a group offers.
+    pub group_menu: GroupMenu,
+}
+
+/// Which entries the menu of a group offers. All of them unless the application hides some.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupMenu {
+    /// Ask for a new name and icon.
+    pub edit: bool,
+    pub duplicate: bool,
+    /// Offered only while there is another group.
+    pub close: bool,
+}
+
+impl Default for GroupMenu {
+    fn default() -> Self {
+        Self {
+            edit: true,
+            duplicate: true,
+            close: true,
+        }
+    }
+}
+
+/// The context menu of the chip of a group; `groups` is how many there are.
+fn group_menu(
+    response: &Response,
+    wanted: GroupMenu,
+    group: WorkspaceId,
+    groups: usize,
+    events: &mut Vec<Event>,
+) {
+    let close = wanted.close && groups > 1;
+    if !(wanted.edit || wanted.duplicate || close) {
+        return;
+    }
+    kit_icons::context_menu(response, |ui| {
+        let mut ask = |ui: &mut Ui, icon: &str, key: &str, action: GroupAction| {
+            if kit_icons::menu_item(ui, Some(icon), t(key)).clicked() {
+                events.push(Event::Group(group, action));
+                ui.close();
+            }
+        };
+        if wanted.edit {
+            ask(ui, "path.edit", "ws.group.rename", GroupAction::Rename);
+        }
+        if wanted.duplicate {
+            ask(ui, "copy", "ws.group.duplicate", GroupAction::Duplicate);
+        }
+        if close {
+            if wanted.edit || wanted.duplicate {
+                ui.separator();
+            }
+            ask(ui, "tab.close", "ws.group.close", GroupAction::Close);
+        }
+    });
+}
+
+/// The entries of the context menu of a tab; an application can leave some out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabMenu {
+    pub close: bool,
+    pub close_left: bool,
+    pub close_right: bool,
+    pub close_others: bool,
+    pub pin: bool,
+    pub duplicate: bool,
+    pub move_to_group: bool,
+}
+
+impl Default for TabMenu {
+    fn default() -> Self {
+        Self {
+            close: true,
+            close_left: true,
+            close_right: true,
+            close_others: true,
+            pin: true,
+            duplicate: true,
+            move_to_group: true,
+        }
+    }
 }
 
 impl WorkspacesView {
@@ -259,17 +343,7 @@ impl WorkspacesView {
                     bars::cross(&painter, close, button.hovered(), color, colors.tab_hovered);
                 }
             }
-            response.context_menu(|ui| {
-                let mut ask = |ui: &mut Ui, key: &str, action: GroupAction| {
-                    if ui.button(t(key)).clicked() {
-                        events.push(Event::Group(g.id, action));
-                        ui.close();
-                    }
-                };
-                ask(ui, "ws.group.rename", GroupAction::Rename);
-                ask(ui, "ws.group.duplicate", GroupAction::Duplicate);
-                ask(ui, "ws.group.close", GroupAction::Close);
-            });
+            group_menu(&response, self.group_menu, g.id, ws.groups().len(), events);
         }
         let plus = Rect::from_min_size(
             pos2(x + 2.0, bar.min.y + (bar.height() - BUTTON) / 2.0),
@@ -527,7 +601,15 @@ impl WorkspacesView {
             } else {
                 response
             };
-            response.context_menu(|ui| tab_menu(ui, ws, group, tab, events));
+            if response.double_clicked() {
+                events.push(Event::Tab(tab.id, TabAction::TogglePin));
+            }
+            let offer = Offer::of(self.tab_menu, group, tab.id);
+            if offer.anything() {
+                kit_icons::context_menu(&response, |ui| {
+                    tab_menu(ui, ws, group, tab, &offer, host, events);
+                });
+            }
         }
 
         // The plus behind the last tab, or at the end of the bar when the tabs fill it.
@@ -867,47 +949,133 @@ fn is_noop<T>(ws: &Workspaces<T>, tab: TabId, to: &Place) -> bool {
         .is_some_and(|i| i == to.index)
 }
 
+/// The entries that are wanted and have something to do for one tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Offer {
+    pub(crate) close: bool,
+    pub(crate) left: bool,
+    pub(crate) right: bool,
+    pub(crate) others: bool,
+    pin: bool,
+    duplicate: bool,
+    move_to_group: bool,
+}
+
+impl Offer {
+    pub(crate) fn of<T>(wanted: TabMenu, group: &Workspace<T>, tab: TabId) -> Self {
+        // Pinned tabs are not closed by these entries, so they do not count.
+        let (mut left, mut right) = (false, false);
+        for slot in 0..4 {
+            let Some(pane) = group.pane(Slot(slot)) else {
+                continue;
+            };
+            let Some(at) = pane.index_of(tab) else {
+                continue;
+            };
+            for (i, other) in pane.tabs.iter().enumerate() {
+                if !other.pinned {
+                    left |= i < at;
+                    right |= i > at;
+                }
+            }
+        }
+        Self {
+            close: wanted.close,
+            left: wanted.close_left && left,
+            right: wanted.close_right && right,
+            others: wanted.close_others && (left || right),
+            pin: wanted.pin,
+            duplicate: wanted.duplicate,
+            move_to_group: wanted.move_to_group,
+        }
+    }
+
+    fn closing(&self) -> bool {
+        self.close || self.left || self.right || self.others
+    }
+
+    fn anything(&self) -> bool {
+        self.closing() || self.pin || self.duplicate || self.move_to_group
+    }
+}
+
 fn tab_menu<T>(
     ui: &mut Ui,
     ws: &Workspaces<T>,
     group: &Workspace<T>,
     tab: &Tab<T>,
+    offer: &Offer,
+    host: &mut dyn ViewHost<T>,
     events: &mut Vec<Event>,
 ) {
     let chosen = std::cell::Cell::new(None);
-    let item = |ui: &mut Ui, text: &str, action: TabAction| {
-        if ui.button(text).clicked() {
+    let item = |ui: &mut Ui, icon: &str, text: &str, action: TabAction| {
+        if kit_icons::menu_item(ui, Some(icon), text).clicked() {
             chosen.set(Some(action));
             ui.close();
         }
     };
-    item(ui, t("ws.tab.close"), TabAction::Close);
-    item(ui, t("ws.tab.close_others"), TabAction::CloseOthers);
-    item(ui, t("ws.tab.close_right"), TabAction::CloseToRight);
-    ui.separator();
-    item(
-        ui,
-        t(if tab.pinned {
-            "ws.tab.unpin"
+    if offer.closing() {
+        kit_icons::sub_menu(ui, Some("tab.close"), t("ws.tab.close_menu"), |ui| {
+            if offer.close {
+                item(ui, "tab.close", t("ws.tab.close"), TabAction::Close);
+            }
+            if offer.left {
+                let text = t("ws.tab.close_left");
+                item(ui, "nav.back", text, TabAction::CloseToLeft);
+            }
+            if offer.right {
+                let text = t("ws.tab.close_right");
+                item(ui, "nav.forward", text, TabAction::CloseToRight);
+            }
+            if offer.others {
+                let text = t("ws.tab.close_others");
+                item(ui, "tab.closeAll", text, TabAction::CloseOthers);
+            }
+        });
+    }
+    if offer.closing() && (offer.pin || offer.duplicate) {
+        ui.separator();
+    }
+    if offer.pin {
+        let (icon, text) = if tab.pinned {
+            ("tab.pinned", "ws.tab.unpin")
         } else {
-            "ws.tab.pin"
-        }),
-        TabAction::TogglePin,
-    );
-    item(ui, t("ws.tab.duplicate"), TabAction::Duplicate);
-    ui.separator();
-    let others: Vec<_> = ws.groups().iter().filter(|g| g.id != group.id).collect();
-    if !others.is_empty() {
-        ui.menu_button(t("ws.tab.move_to_group"), |ui| {
-            for g in others {
-                if ui.button(&g.name).clicked() {
+            ("tab.pin", "ws.tab.pin")
+        };
+        item(ui, icon, t(text), TabAction::TogglePin);
+    }
+    if offer.duplicate {
+        item(ui, "copy", t("ws.tab.duplicate"), TabAction::Duplicate);
+    }
+    if offer.move_to_group {
+        if offer.closing() || offer.pin || offer.duplicate {
+            ui.separator();
+        }
+        let label = t("ws.tab.move_to_group");
+        kit_icons::sub_menu(ui, Some("tab.move"), label, |ui| {
+            let mut any = false;
+            for g in ws.groups().iter().filter(|g| g.id != group.id) {
+                any = true;
+                let response = kit_icons::menu_item(ui, None, &g.name);
+                if !g.icon.is_empty() {
+                    // In the room the entry keeps free for an icon.
+                    let left = response.rect.left() + ui.spacing().button_padding.x;
+                    let center = pos2(left + 8.0, response.rect.center().y);
+                    let rect = Rect::from_center_size(center, vec2(16.0, 16.0));
+                    host.paint_group_icon(ui, &g.icon, rect, ui.visuals().text_color());
+                }
+                if response.clicked() {
                     chosen.set(Some(TabAction::MoveToGroup(g.id)));
                     ui.close();
                 }
             }
+            if any {
+                ui.separator();
+            }
+            item(ui, "add", t("ws.tab.new_group"), TabAction::MoveToNewGroup);
         });
     }
-    item(ui, t("ws.tab.move_to_new_group"), TabAction::MoveToNewGroup);
     if let Some(action) = chosen.get() {
         events.push(Event::Tab(tab.id, action));
     }

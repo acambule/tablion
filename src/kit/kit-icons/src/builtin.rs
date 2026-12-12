@@ -54,6 +54,10 @@ pub const ICONS: &[(&str, &str)] = &[
     ("status.bottom", include_str!("../builtin/layout-panel.svg")),
     ("status.language", include_str!("../builtin/globe.svg")),
     ("tab.close", include_str!("../builtin/close.svg")),
+    ("tab.closeAll", include_str!("../builtin/close-all.svg")),
+    ("tab.move", include_str!("../builtin/multiple-windows.svg")),
+    ("tab.pin", include_str!("../builtin/pin.svg")),
+    ("tab.pinned", include_str!("../builtin/pinned.svg")),
     ("trash", include_str!("../builtin/trash.svg")),
     ("tree.binary", include_str!("../builtin/file-binary.svg")),
     (

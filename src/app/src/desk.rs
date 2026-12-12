@@ -8,11 +8,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use kit_app::egui::{self, Ui};
 use kit_app::{t, tf};
-use kit_icons::{IconManager, paint_icon};
+use kit_iconpicker::{IconPicker, Outcome};
+use kit_icons::IconManager;
 use kit_tasks::Wake;
 use kit_workspaces::{Closed, Place, Slot, Split, Tab, TabId, WorkspaceId};
 use kit_workspaces_view::{Event, GroupAction, TabAction, ViewColors, ViewHost, WorkspacesView};
@@ -26,17 +28,6 @@ use crate::properties::{Answer as PropsAnswer, Change, PropertiesDialog};
 
 /// How many closed tabs can be brought back.
 const REOPEN_LIMIT: usize = 20;
-
-/// Icons a group can have until there is a dialog to choose any icon.
-const GROUP_ICONS: &[&str] = &[
-    "activity.files",
-    "activity.explorer",
-    "activity.history",
-    "activity.media",
-    "activity.notes",
-    "activity.references",
-    "activity.settings",
-];
 
 /// What the desk asks the application to do.
 #[derive(Debug)]
@@ -83,6 +74,8 @@ enum Dialog {
         group: WorkspaceId,
         name: String,
         icon: String,
+        /// The dialog for choosing the icon, on top of this one.
+        picker: Option<Box<IconPicker>>,
     },
     Close {
         group: WorkspaceId,
@@ -155,12 +148,13 @@ pub struct Desk {
     dimmed: std::collections::HashSet<PathBuf>,
     /// The trash folders to list instead of searching the system (tests).
     trashes: Option<Vec<PathBuf>>,
+    /// The shortcuts of the commands of the context menus.
+    shortcuts: Arc<HashMap<&'static str, String>>,
 }
 
 /// The part of the desk the view draws into: the live panes, and what they report.
 struct Host<'a> {
     live: &'a mut HashMap<TabId, Pane>,
-    icons: &'a mut IconManager,
     reports: Vec<(TabId, PaneEvent)>,
 }
 
@@ -185,7 +179,7 @@ impl ViewHost<TabState> for Host<'_> {
     }
 
     fn paint_group_icon(&mut self, ui: &Ui, name: &str, rect: egui::Rect, color: egui::Color32) {
-        paint_icon(ui, self.icons, name, rect.center(), rect.width(), color);
+        kit_iconpicker::paint(ui, name, rect, color);
     }
 
     fn pane_ui(
@@ -210,6 +204,8 @@ impl Desk {
     pub fn set_options(&mut self, options: &crate::settings::Options) {
         self.view.tab_close_always = options.file_tab_close;
         self.view.group_close = options.group_close;
+        self.view.tab_menu = options.tab_menu;
+        self.view.group_menu = options.group_menu;
         self.options = options.clone();
     }
 
@@ -247,6 +243,7 @@ impl Desk {
             wake,
             icons: IconManager::new(),
             dialog: None,
+            shortcuts: Arc::default(),
             home,
             notice,
             dimmed: std::collections::HashSet::new(),
@@ -436,15 +433,24 @@ impl Desk {
 
     // ---- per frame ----
 
+    /// The shortcuts the context menus of the lists show.
+    pub fn set_shortcuts(&mut self, shortcuts: HashMap<&'static str, String>) {
+        if *self.shortcuts != shortcuts {
+            self.shortcuts = Arc::new(shortcuts);
+        }
+    }
+
     /// Draws the desk into `ui` and carries out what the user asked for.
     pub fn show(&mut self, ui: &mut Ui) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.fill_empty_panes();
         self.sync_live();
+        for pane in self.live.values_mut() {
+            pane.set_menu(self.options.file_menu, &self.shortcuts);
+        }
         let colors = ViewColors::from_visuals(ui.visuals());
         let mut host = Host {
             live: &mut self.live,
-            icons: &mut self.icons,
             reports: Vec::new(),
         };
         let events = self.view.show(ui, &self.groups, &mut host, &colors);
@@ -579,6 +585,13 @@ impl Desk {
                 self.report(tab, event, effects);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn menu_lines_for_test(&mut self) -> Vec<String> {
+        self.focused_mut()
+            .map(|(_, pane)| pane.menu_lines_for_test())
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -747,6 +760,13 @@ impl Desk {
             TabAction::CloseOthers => {
                 for (other, pinned) in &pane_tabs {
                     if *other != id && !pinned {
+                        self.close_tab(*other);
+                    }
+                }
+            }
+            TabAction::CloseToLeft => {
+                for (other, pinned) in pane_tabs.iter().take(position) {
+                    if !pinned {
                         self.close_tab(*other);
                     }
                 }
@@ -933,6 +953,7 @@ impl Desk {
                         group: id,
                         name: g.name.clone(),
                         icon: g.icon.clone(),
+                        picker: None,
                     });
                 }
             }
@@ -1319,49 +1340,28 @@ impl Desk {
                 group,
                 mut name,
                 mut icon,
+                mut picker,
             } => {
                 let mut answer = None;
+                let mut choose = false;
+                let choosing = picker.is_some();
                 let modal = kit_app::modal(ctx, "tablion_rename_group").show(ctx, |ui| {
-                    ui.set_width(320.0);
+                    ui.set_width(380.0);
                     if kit_app::dialog_header(ui, t("group.rename.title")) {
                         answer = Some(false);
                     }
                     ui.add_space(6.0);
-                    let edit =
-                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
-                    edit.request_focus();
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .selectable_label(icon.is_empty(), t("group.rename.no_icon"))
-                            .clicked()
-                        {
-                            icon.clear();
+                    ui.horizontal(|ui| {
+                        let hint = t("group.rename.choose_icon");
+                        if kit_iconpicker::icon_button(ui, &icon, hint).clicked() {
+                            choose = true;
                         }
-                        for candidate in GROUP_ICONS {
-                            let (rect, response) = ui
-                                .allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
-                            if icon == *candidate {
-                                ui.painter()
-                                    .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
-                            } else if response.hovered() {
-                                ui.painter().rect_filled(
-                                    rect,
-                                    4.0,
-                                    ui.visuals().widgets.hovered.weak_bg_fill,
-                                );
-                            }
-                            paint_icon(
-                                ui,
-                                &mut self.icons,
-                                candidate,
-                                rect.center(),
-                                16.0,
-                                ui.visuals().text_color(),
-                            );
-                            if response.clicked() {
-                                icon = (*candidate).to_owned();
-                            }
+                        let field = egui::TextEdit::singleline(&mut name)
+                            .vertical_align(egui::Align::Center);
+                        let size = egui::vec2(ui.available_width(), kit_iconpicker::ICON_BUTTON);
+                        let edit = ui.add_sized(size, field);
+                        if !choosing && ui.memory(|m| m.focused().is_none()) {
+                            edit.request_focus();
                         }
                     });
                     kit_app::action_bar(ui, |ui| {
@@ -1369,7 +1369,7 @@ impl Desk {
                         if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
                             answer = Some(false);
                         }
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let enter = !choosing && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if ui.add(kit_app::push_button(t("dialog.ok"))).clicked() || enter {
                             answer = Some(true);
                         }
@@ -1377,6 +1377,19 @@ impl Desk {
                 });
                 if modal.should_close() {
                     answer = Some(false);
+                }
+                if choose {
+                    let dialog = IconPicker::new(icon.clone())
+                        .own_folder("tablion")
+                        .reset_label(t("group.rename.no_icon"));
+                    picker = Some(Box::new(dialog));
+                }
+                if let Some(mut open) = picker.take() {
+                    match open.show(ctx) {
+                        Some(Outcome::Chosen(value)) => icon = value,
+                        Some(Outcome::Cancelled) => {}
+                        None => picker = Some(open),
+                    }
                 }
                 match answer {
                     Some(true) => {
@@ -1387,7 +1400,12 @@ impl Desk {
                         None
                     }
                     Some(false) => None,
-                    None => Some(Dialog::Rename { group, name, icon }),
+                    None => Some(Dialog::Rename {
+                        group,
+                        name,
+                        icon,
+                        picker,
+                    }),
                 }
             }
             Dialog::Import(mut d) => {

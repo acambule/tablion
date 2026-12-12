@@ -36,6 +36,7 @@ kit-dnd = { path = "../kit/kit-dnd" }
 raw-window-handle = "0.6"
 kit-pathbar = { path = "../kit/kit-pathbar" }
 kit-icons = { path = "../kit/kit-icons" }
+kit-iconpicker = { path = "../kit/kit-iconpicker" }
 kit-terminal-view = { path = "../kit/kit-terminal-view", optional = true }
 kit-workspaces = { path = "../kit/kit-workspaces" }
 kit-workspaces-view = { path = "../kit/kit-workspaces-view" }

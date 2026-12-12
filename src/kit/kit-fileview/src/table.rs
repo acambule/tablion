@@ -679,7 +679,7 @@ impl TableState {
                 tree.set_sort(next);
                 events.push(TableEvent::Sorted(next));
             }
-            response.context_menu(|ui| {
+            kit_icons::context_menu(&response, |ui| {
                 for other in Column::ALL {
                     if other == Column::Name || !self.offered(other) {
                         continue;

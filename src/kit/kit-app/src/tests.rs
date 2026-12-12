@@ -539,10 +539,12 @@ fn settings_are_grouped_as_asked_and_nothing_is_left_out() {
             SettingsTab {
                 id: "first",
                 items: &["window.language", "tools"],
+                titled: false,
             },
             SettingsTab {
                 id: "second",
                 items: &["Window"],
+                titled: false,
             },
         ],
     }];

@@ -33,7 +33,9 @@ pub use unsaved::Answer;
 // What an application needs from the other crates of the kit, so that one dependency is enough.
 pub use eframe::{self, egui};
 pub use kit_commands::{self, CommandDef, menu, ribbon};
+// Context menus look alike in every application.
 pub use kit_i18n::{self, Language, t, tf};
+pub use kit_icons::{context_menu, menu_button_of, menu_item, menu_style, sub_menu};
 pub use kit_layout::{Container, PanelId, PanelKind};
 pub use kit_settings::{Kind, SettingDef, app_id};
 pub use kit_shell::{StatusItem, StatusItems, StatusSide};

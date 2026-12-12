@@ -17,7 +17,7 @@ mod mimeapps;
 pub use catalog::Catalog;
 pub use desktop::{App, command, launch};
 pub use dirs::Dirs;
-pub use icons::{icon_file, icon_theme};
+pub use icons::{ThemeIcon, icon_file, icon_theme, icon_themes, theme_icons};
 pub use mimeapps::{install_entry, set_default, with_default};
 
 #[cfg(test)]

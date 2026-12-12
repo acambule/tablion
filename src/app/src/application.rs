@@ -342,6 +342,7 @@ impl Default for Tablion {
     fn default() -> Self {
         // The texts of the file table; the application brings no module that would.
         kit_fileview::register_catalogs();
+        kit_iconpicker::register_catalogs();
         kit_pathbar::register_catalogs();
         kit_workspaces_view::register_catalogs();
         let window: Arc<OnceLock<egui::Context>> = Arc::default();
@@ -1695,6 +1696,12 @@ impl Application for Tablion {
         let paste = self.clipboard.as_ref().is_some_and(Clipboard::has_files);
         if let Some(desk) = self.desk.as_mut() {
             desk.set_paste_available(paste);
+            desk.set_shortcuts(
+                crate::pane::MENU_COMMANDS
+                    .iter()
+                    .filter_map(|c| Some((*c, cx.shortcut(c)?)))
+                    .collect(),
+            );
         }
         let effects = self.desk(&ui.ctx().clone()).show(ui);
         self.handle(effects, cx);
@@ -2184,6 +2191,7 @@ impl Application for Tablion {
             .map(|d| d.overlay(ctx))
             .unwrap_or_default();
         self.handle(effects, cx);
+        self.sidebar.overlay(ctx);
         if let Some(jobs) = self.jobs.as_mut() {
             jobs.overlay(ctx);
         }

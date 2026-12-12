@@ -22,7 +22,7 @@ mod layout;
 mod view;
 
 pub use event::{Event, GroupAction, TabAction};
-pub use view::{Geometry, PaneGeo, ViewColors, ViewHost, WorkspacesView};
+pub use view::{Geometry, GroupMenu, PaneGeo, TabMenu, ViewColors, ViewHost, WorkspacesView};
 
 /// Registers the texts of this crate with `kit-i18n`. Call it once at start-up.
 pub fn register_catalogs() {

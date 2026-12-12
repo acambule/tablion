@@ -1,7 +1,9 @@
 //! One file pane: a folder shown as a table, with the way back and forward. Everything here
 //! lives on the window thread; reading folders is done by `kit-fs` in the background.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a new entry is waited for until the list shows it.
@@ -57,6 +59,51 @@ pub enum PaneEvent {
     },
 }
 
+/// Which entries the context menu of selected files offers (the settings decide).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileMenu {
+    pub new_folder: bool,
+    pub new_file: bool,
+    pub open: bool,
+    pub edit: bool,
+    pub open_with: bool,
+    pub duplicate: bool,
+    pub copy: bool,
+    pub cut: bool,
+    pub paste: bool,
+    pub copy_path: bool,
+    pub link: bool,
+    pub extract: bool,
+    pub compress: bool,
+    pub rename: bool,
+    pub trash: bool,
+    pub properties: bool,
+}
+
+impl Default for FileMenu {
+    /// The short menu of a first start.
+    fn default() -> Self {
+        Self {
+            new_folder: false,
+            new_file: false,
+            open: true,
+            edit: false,
+            open_with: true,
+            duplicate: true,
+            copy: true,
+            cut: true,
+            paste: false,
+            copy_path: false,
+            link: false,
+            extract: true,
+            compress: true,
+            rename: true,
+            trash: true,
+            properties: true,
+        }
+    }
+}
+
 /// The context menu while it is open.
 struct ContextMenu {
     pos: egui::Pos2,
@@ -73,8 +120,56 @@ enum MenuLine {
     Separator,
     /// The submenu with the programs that open the files.
     OpenWith,
-    /// The submenu with the commands that pack the selection.
+    /// The submenu with the commands that unpack the selected archives.
+    Extract,
+    /// The submenu with the commands that make an archive of the selection.
     Compress,
+}
+
+/// The commands of the context menu; the application looks up their shortcuts.
+pub const MENU_COMMANDS: &[&str] = &[
+    "file.open",
+    "file.edit",
+    "file.newFolder",
+    "file.newFile",
+    "file.duplicate",
+    "file.copy",
+    "file.cut",
+    "file.paste",
+    "file.copyPath",
+    "file.link",
+    "file.rename",
+    "file.trash",
+    "file.delete",
+    "file.restore",
+    "file.emptyTrash",
+    "file.properties",
+    "view.refresh",
+    "view.hidden",
+    "view.details",
+    "view.icons",
+    "view.compact",
+];
+
+/// The icon of an entry of the menu.
+fn menu_icon(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "file.open" => "file.open",
+        "file.edit" => "tree.code",
+        "file.newFolder" => "tree.newFolder",
+        "file.newFile" => "file.new",
+        "file.duplicate" | "file.copy" => "copy",
+        "file.cut" => "edit.cut",
+        "file.paste" => "edit.paste",
+        "file.copyPath" => "tree.text",
+        "file.link" => "activity.references",
+        "file.rename" => "path.edit",
+        "file.trash" | "file.delete" | "file.emptyTrash" => "trash",
+        "file.restore" => "edit.undo",
+        "file.properties" => "help.about",
+        "view.refresh" => "refresh",
+        _ => return None,
+    })
 }
 
 /// How often a folder that cannot be watched is read again.
@@ -145,6 +240,9 @@ pub struct Pane {
     rename_wanted: Option<(PathBuf, Instant)>,
     /// The context menu, if it is open.
     menu: Option<ContextMenu>,
+    file_menu: FileMenu,
+    /// The shortcuts of the commands, shown at the right of the menu.
+    shortcuts: Arc<HashMap<&'static str, String>>,
     /// Whether the clipboard holds files to paste (the application knows, the pane does not).
     paste_available: bool,
     /// A text for the clipboard of the window, put there while drawing.
@@ -170,6 +268,8 @@ impl Pane {
             unwatched_since: Instant::now(),
             rename_wanted: None,
             menu: None,
+            file_menu: FileMenu::default(),
+            shortcuts: Arc::default(),
             paste_available: true,
             copy_text: None,
             icons: IconManager::new(),
@@ -711,6 +811,19 @@ impl Pane {
         self.open_menu(egui::pos2(10.0, 10.0), out);
     }
 
+    /// The lines of the context menu as it would be now, a command by its id.
+    #[cfg(test)]
+    pub fn menu_lines_for_test(&self) -> Vec<String> {
+        self.menu_items()
+            .into_iter()
+            .map(|line| match line {
+                MenuLine::Command(command) => command.to_owned(),
+                MenuLine::Separator => "-".to_owned(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub fn menu_apps_for_test(&self) -> Option<Vec<AppChoice>> {
         self.menu.as_ref().and_then(|m| m.apps.clone())
@@ -1017,10 +1130,15 @@ impl Pane {
             ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                 go = self.bar.show(ui, &mut self.icons, folder);
             });
-            let tip = t("command.view.hidden");
-            let hidden = self.show_hidden;
-            if icon_button(ui, &mut self.icons, "view.hidden", tip, true, hidden).clicked() {
-                out.push(PaneEvent::Command("view.hidden"));
+            let tip = t("command.nav.search");
+            let (offered, open) = (!self.is_trash(), self.search.is_some());
+            if icon_button(ui, &mut self.icons, "search", tip, offered, open).clicked() {
+                // The button that opened the search also closes it.
+                if open {
+                    self.close_search();
+                } else {
+                    out.push(PaneEvent::Command("nav.search"));
+                }
             }
             self.view_menu(ui, out);
         });
@@ -1039,84 +1157,90 @@ impl Pane {
         let visible = |c: Column| self.table.is_visible(c);
         let offered = |c: Column| self.table.offered(c);
         let trash = self.is_trash();
+        let shortcuts = &self.shortcuts;
         let mut pick = |command: &'static str| out.push(PaneEvent::Command(command));
-        egui::Popup::menu(&button).show(|ui| {
-            for (mode, command) in [
-                (ViewMode::Details, "view.details"),
-                (ViewMode::Icons, "view.icons"),
-                (ViewMode::Compact, "view.compact"),
-            ] {
-                if ui
-                    .radio(view == mode, t(&format!("command.{command}")))
-                    .clicked()
-                {
-                    pick(command);
-                    ui.close();
-                }
+        // A choice that is on has a tick where the other entries have their icon.
+        let tick = |on: bool| on.then_some("path.accept");
+        let title = |command: &str| t(&format!("command.{command}")).to_owned();
+        // An entry with an icon of its own shows that it is on by its background.
+        let switch = |ui: &mut Ui, icon: &str, command: &str, on: bool| {
+            let mut button = kit_app::menu_button_of(ui, Some(icon), &title(command)).selected(on);
+            if let Some(text) = shortcuts.get(command) {
+                button = button.shortcut_text(text.as_str());
             }
-            ui.separator();
-            ui.menu_button(t("pane.sort"), |ui| {
-                for (key, command) in [
-                    (SortKey::Name, "view.sortName"),
-                    (SortKey::Size, "view.sortSize"),
-                    (SortKey::Kind, "view.sortKind"),
-                    (SortKey::Modified, "view.sortModified"),
-                    (SortKey::Original, "view.sortOriginal"),
-                    (SortKey::Deleted, "view.sortDeleted"),
+            ui.add(button).clicked()
+        };
+        egui::Popup::menu(&button)
+            .style(kit_app::menu_style)
+            .show(|ui| {
+                ui.set_min_width(190.0);
+                for (mode, command) in [
+                    (ViewMode::Details, "view.details"),
+                    (ViewMode::Icons, "view.icons"),
+                    (ViewMode::Compact, "view.compact"),
                 ] {
-                    let offered = match key {
-                        SortKey::Original | SortKey::Deleted => trash,
-                        SortKey::Modified => !trash,
-                        _ => true,
-                    };
-                    if offered
-                        && ui
-                            .radio(sort.key == key, t(&format!("command.{command}")))
-                            .clicked()
-                    {
+                    // The icons of these entries have the names of their commands.
+                    if switch(ui, command, command, view == mode) {
                         pick(command);
+                        ui.close();
                     }
                 }
                 ui.separator();
-                if ui
-                    .checkbox(&mut { sort.descending }, t("command.view.sortDescending"))
-                    .clicked()
-                {
-                    pick("view.sortDescending");
-                }
-            });
-            ui.add_enabled_ui(view == ViewMode::Details, |ui| {
-                ui.menu_button(t("pane.columns"), |ui| {
-                    for (column, command) in [
-                        (Column::Size, "view.columnSize"),
-                        (Column::Kind, "view.columnKind"),
-                        (Column::Modified, "view.columnModified"),
-                        (Column::Original, "view.columnOriginal"),
-                        (Column::Deleted, "view.columnDeleted"),
+                kit_app::sub_menu(ui, None, t("pane.sort"), |ui| {
+                    for (key, command) in [
+                        (SortKey::Name, "view.sortName"),
+                        (SortKey::Size, "view.sortSize"),
+                        (SortKey::Kind, "view.sortKind"),
+                        (SortKey::Modified, "view.sortModified"),
+                        (SortKey::Original, "view.sortOriginal"),
+                        (SortKey::Deleted, "view.sortDeleted"),
                     ] {
-                        if offered(column)
-                            && ui
-                                .checkbox(&mut visible(column), t(column.title()))
+                        let offered = match key {
+                            SortKey::Original | SortKey::Deleted => trash,
+                            SortKey::Modified => !trash,
+                            _ => true,
+                        };
+                        if offered
+                            && kit_app::menu_item(ui, tick(sort.key == key), &title(command))
                                 .clicked()
                         {
                             pick(command);
                         }
                     }
+                    ui.separator();
+                    let command = "view.sortDescending";
+                    if kit_app::menu_item(ui, tick(sort.descending), &title(command)).clicked() {
+                        pick(command);
+                    }
                 });
+                ui.add_enabled_ui(view == ViewMode::Details, |ui| {
+                    kit_app::sub_menu(ui, None, t("pane.columns"), |ui| {
+                        for (column, command) in [
+                            (Column::Size, "view.columnSize"),
+                            (Column::Kind, "view.columnKind"),
+                            (Column::Modified, "view.columnModified"),
+                            (Column::Original, "view.columnOriginal"),
+                            (Column::Deleted, "view.columnDeleted"),
+                        ] {
+                            if offered(column)
+                                && kit_app::menu_item(ui, tick(visible(column)), t(column.title()))
+                                    .clicked()
+                            {
+                                pick(command);
+                            }
+                        }
+                    });
+                });
+                if switch(ui, "view.hidden", "view.hidden", hidden) {
+                    pick("view.hidden");
+                    ui.close();
+                }
+                ui.separator();
+                if kit_app::menu_item(ui, Some("edit.undo"), &title("view.reset")).clicked() {
+                    pick("view.reset");
+                    ui.close();
+                }
             });
-            if ui
-                .checkbox(&mut { hidden }, t("command.view.hidden"))
-                .clicked()
-            {
-                pick("view.hidden");
-                ui.close();
-            }
-            ui.separator();
-            if ui.button(t("command.view.reset")).clicked() {
-                pick("view.reset");
-                ui.close();
-            }
-        });
     }
 
     /// Draws the pane and returns what the application has to do.
@@ -1356,9 +1480,15 @@ impl Pane {
         self.paste_available = available;
     }
 
+    /// What the menu of selected files offers, and the shortcuts it shows.
+    pub fn set_menu(&mut self, menu: FileMenu, shortcuts: &Arc<HashMap<&'static str, String>>) {
+        self.file_menu = menu;
+        self.shortcuts = Arc::clone(shortcuts);
+    }
+
     /// The lines of the context menu.
     fn menu_items(&self) -> Vec<MenuLine> {
-        use MenuLine::{Command as C, Compress, OpenWith, Separator as S};
+        use MenuLine::{Command as C, Separator as S};
         let on_entry = !self.selection().is_empty();
         let items: &[MenuLine] = match (self.is_trash(), on_entry) {
             (true, true) => &[
@@ -1373,24 +1503,7 @@ impl Pane {
                 C("file.properties"),
             ],
             (true, false) => &[C("file.emptyTrash"), S, C("view.refresh")],
-            (false, true) => &[
-                C("file.open"),
-                C("file.edit"),
-                OpenWith,
-                S,
-                C("file.cut"),
-                C("file.copy"),
-                C("file.paste"),
-                C("file.copyPath"),
-                S,
-                C("file.rename"),
-                C("file.duplicate"),
-                C("file.link"),
-                S,
-                C("file.trash"),
-                S,
-                C("file.properties"),
-            ],
+            (false, true) => return self.selection_menu(),
             (false, false) => &[
                 C("file.newFolder"),
                 C("file.newFile"),
@@ -1403,23 +1516,56 @@ impl Pane {
                 C("file.properties"),
             ],
         };
-        let mut lines = items.to_vec();
-        // The archive lines follow the copy of the path: unpacking only for archives.
-        if !self.is_trash() && on_entry {
-            let at = lines
-                .iter()
-                .position(|l| *l == C("file.copyPath"))
-                .map_or(lines.len(), |i| i + 1);
-            let mut archive = vec![S];
-            archive.extend(
-                tools::ARCHIVE
-                    .iter()
-                    .copied()
-                    .filter(|c| tools::extracts(c) && self.enabled(c) == Some(true))
-                    .map(C),
-            );
-            archive.push(Compress);
-            lines.splice(at..at, archive);
+        items.to_vec()
+    }
+
+    /// The menu of the selected files: what the settings ask for of what fits the selection.
+    fn selection_menu(&self) -> Vec<MenuLine> {
+        use MenuLine::{Command as C, Compress, Extract, OpenWith};
+        let show = self.file_menu;
+        // Opening is for one entry; with several the menu is about what is done with them all.
+        let targets = self.targets();
+        let single = targets.len() == 1;
+        // A folder is entered, not opened with a program.
+        let one_file = single && targets.iter().all(|t| !t.is_dir);
+        let archives = self.enabled("archive.extractHere") == Some(true);
+        let blocks = [
+            vec![
+                (show.new_folder, C("file.newFolder")),
+                (show.new_file, C("file.newFile")),
+            ],
+            vec![
+                (show.open && single, C("file.open")),
+                (show.edit, C("file.edit")),
+                (show.open_with && one_file, OpenWith),
+            ],
+            vec![
+                (show.duplicate, C("file.duplicate")),
+                (show.copy, C("file.copy")),
+                (show.cut, C("file.cut")),
+                (show.paste, C("file.paste")),
+                (show.copy_path, C("file.copyPath")),
+                (show.link, C("file.link")),
+                (show.extract && archives, Extract),
+                // An archive is not packed once more.
+                (show.compress && !archives, Compress),
+            ],
+            vec![
+                (show.rename, C("file.rename")),
+                (show.trash, C("file.trash")),
+            ],
+            vec![(show.properties && single, C("file.properties"))],
+        ];
+        let mut lines = Vec::new();
+        for block in blocks {
+            let mut wanted = block
+                .into_iter()
+                .filter_map(|(shown, line)| shown.then_some(line))
+                .peekable();
+            if wanted.peek().is_some() && !lines.is_empty() {
+                lines.push(MenuLine::Separator);
+            }
+            lines.extend(wanted);
         }
         lines
     }
@@ -1449,7 +1595,7 @@ impl Pane {
         let popup = egui::Popup::new(id, ui.ctx().clone(), pos, ui.layer_id())
             .kind(egui::PopupKind::Menu)
             .layout(Layout::top_down_justified(Align::Min))
-            .style(egui::containers::menu::menu_style)
+            .style(kit_app::menu_style)
             .open_bool(&mut open);
         popup.show(|ui| {
             ui.set_min_width(190.0);
@@ -1459,31 +1605,41 @@ impl Pane {
                         ui.separator();
                     }
                     MenuLine::Command(command) => {
-                        let title = t(&format!("command.{command}")).to_owned();
-                        let label = title.as_str();
+                        let label = t(&format!("command.{command}")).to_owned();
                         let enabled = self.menu_enabled(command);
-                        let response = if *command == "view.hidden" {
-                            ui.add_enabled(enabled, egui::Checkbox::new(&mut { hidden }, label))
+                        // A switch shows a tick in the place of the icon.
+                        let icon = if *command == "view.hidden" {
+                            hidden.then_some("path.accept")
                         } else {
-                            ui.add_enabled(enabled, egui::Button::new(label))
+                            menu_icon(command)
                         };
-                        if response.clicked() {
+                        let mut button = kit_app::menu_button_of(ui, icon, &label);
+                        if let Some(text) = self.shortcuts.get(command) {
+                            button = button.shortcut_text(text.as_str());
+                        }
+                        if ui.add_enabled(enabled, button).clicked() {
                             chosen = Some(command);
                         }
                     }
-                    MenuLine::Compress => {
-                        let enabled = tools::ARCHIVE
-                            .iter()
-                            .any(|c| !tools::extracts(c) && self.menu_enabled(c));
+                    MenuLine::Extract | MenuLine::Compress => {
+                        let unpacks = *item == MenuLine::Extract;
+                        let (title, icon) = if unpacks {
+                            ("file.extract", "tree.folderOpen")
+                        } else {
+                            ("file.compress", "tree.zip")
+                        };
+                        let commands = || {
+                            tools::ARCHIVE
+                                .iter()
+                                .copied()
+                                .filter(move |c| tools::extracts(c) == unpacks)
+                        };
+                        let enabled = commands().any(|c| self.menu_enabled(c));
                         ui.add_enabled_ui(enabled, |ui| {
-                            ui.menu_button(t("file.compress"), |ui| {
-                                for command in tools::ARCHIVE
-                                    .iter()
-                                    .copied()
-                                    .filter(|c| !tools::extracts(c))
-                                {
-                                    let title = t(&format!("command.{command}")).to_owned();
-                                    if ui.button(title).clicked() {
+                            kit_app::sub_menu(ui, Some(icon), t(title), |ui| {
+                                for command in commands() {
+                                    let label = t(&format!("command.{command}")).to_owned();
+                                    if kit_app::menu_item(ui, None, &label).clicked() {
                                         chosen = Some(command);
                                         ui.close();
                                     }
@@ -1492,21 +1648,26 @@ impl Pane {
                         });
                     }
                     MenuLine::OpenWith => {
-                        ui.menu_button(t("file.open_with"), |ui| match &apps {
-                            None => {
-                                ui.add_enabled(
-                                    false,
-                                    egui::Button::new(t("file.open_with.loading")),
-                                );
-                            }
-                            Some(list) if list.is_empty() => {
-                                ui.add_enabled(false, egui::Button::new(t("file.open_with.none")));
-                            }
-                            Some(list) => {
-                                for app in list {
-                                    if ui.button(&app.name).clicked() {
-                                        program = Some(app.id.clone());
-                                        ui.close();
+                        kit_app::sub_menu(ui, Some("tab.move"), t("file.open_with"), |ui| {
+                            match &apps {
+                                None => {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(t("file.open_with.loading")),
+                                    );
+                                }
+                                Some(list) if list.is_empty() => {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(t("file.open_with.none")),
+                                    );
+                                }
+                                Some(list) => {
+                                    for app in list {
+                                        if ui.button(&app.name).clicked() {
+                                            program = Some(app.id.clone());
+                                            ui.close();
+                                        }
                                     }
                                 }
                             }

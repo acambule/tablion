@@ -215,6 +215,7 @@ dependencies = [
  "kit-fileops",
  "kit-fileview",
  "kit-fs",
+ "kit-iconpicker",
  "kit-icons",
  "kit-instance",
  "kit-pathbar",
@@ -1716,7 +1717,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kit-app"
-version = "0.11.1"
+version = "0.13.0"
 dependencies = [
  "eframe",
  "kit-commands",
@@ -1771,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "kit-fileview"
-version = "0.14.4"
+version = "0.14.5"
 dependencies = [
  "kit-app",
  "kit-dnd",
@@ -1800,8 +1801,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kit-iconpicker"
+version = "0.1.0"
+dependencies = [
+ "kit-app",
+ "kit-icons",
+ "kit-xdg",
+ "png",
+ "rfd",
+]
+
+[[package]]
 name = "kit-icons"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "egui",
  "resvg",
@@ -1863,11 +1875,12 @@ dependencies = [
 
 [[package]]
 name = "kit-shell"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "egui",
  "kit-commands",
  "kit-i18n",
+ "kit-icons",
  "kit-keymap",
  "kit-layout",
 ]
@@ -1895,9 +1908,10 @@ dependencies = [
 
 [[package]]
 name = "kit-terminal-view"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kit-app",
+ "kit-icons",
  "kit-terminal",
 ]
 
@@ -1936,16 +1950,17 @@ dependencies = [
 
 [[package]]
 name = "kit-workspaces-view"
-version = "0.3.1"
+version = "0.5.0"
 dependencies = [
  "kit-app",
  "kit-dnd",
+ "kit-icons",
  "kit-workspaces",
 ]
 
 [[package]]
 name = "kit-xdg"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "kurbo"

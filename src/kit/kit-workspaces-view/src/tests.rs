@@ -445,3 +445,33 @@ fn panes_side_by_side_get_different_widget_ids() {
     assert_eq!(host.0.len(), 2);
     assert_ne!(host.0[0], host.0[1]);
 }
+
+#[test]
+fn a_double_click_on_a_tab_pins_it() {
+    let (w, _, [a, ..]) = state();
+    let mut h = Harness::new(w);
+    let at = h.tab(a).center() + vec2(-10.0, 0.0);
+    h.click(at);
+    assert_eq!(h.take(), [Event::ActivateTab(a)]);
+    h.click(at);
+    assert!(h.take().contains(&Event::Tab(a, TabAction::TogglePin)));
+}
+
+#[test]
+fn the_tab_menu_offers_only_what_has_something_to_do() {
+    let (mut w, _, [a, b, c]) = state();
+    let all = TabMenu::default();
+    let offer = |w: &W, tab| {
+        let o = crate::view::Offer::of(all, w.active().unwrap(), tab);
+        (o.left, o.right, o.others)
+    };
+    assert_eq!(offer(&w, a), (false, true, true));
+    assert_eq!(offer(&w, b), (true, true, true));
+    assert_eq!(offer(&w, c), (true, false, true));
+    // A pinned tab is not closed by these entries.
+    w.set_pinned(a, true).unwrap();
+    assert_eq!(offer(&w, b), (false, true, true));
+    w.set_pinned(b, true).unwrap();
+    w.set_pinned(c, true).unwrap();
+    assert_eq!(offer(&w, a), (false, false, false));
+}

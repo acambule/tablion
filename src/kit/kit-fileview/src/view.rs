@@ -255,7 +255,7 @@ impl ViewState {
             let response = ui
                 .add_sized([width, 18.0], label)
                 .on_hover_text(tree.root().display().to_string());
-            response.context_menu(|ui| root_menu(ui, tree.root(), &mut wishes));
+            kit_icons::context_menu(&response, |ui| root_menu(ui, tree.root(), &mut wishes));
         });
         ui.add_space(2.0);
         self.tree(ui, tree, fs, icons, &mut wishes);
@@ -450,7 +450,7 @@ impl ViewState {
                 if response.secondary_clicked() {
                     right_clicked = Some(row.path.clone());
                 }
-                response.context_menu(|ui| row_menu(ui, row, wishes));
+                kit_icons::context_menu(&response, |ui| row_menu(ui, row, wishes));
             }
         });
         // An error of the input line stands below the tree, where it is always visible.

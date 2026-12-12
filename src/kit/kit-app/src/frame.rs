@@ -714,6 +714,7 @@ impl<A: Application> KitApp<A> {
             user: &self.user,
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
+            keymap: self.keymap,
         };
         if self.app.open_file(path, preview, &mut cx)
             || self
@@ -767,6 +768,7 @@ impl<A: Application> KitApp<A> {
             user: &self.user,
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
+            keymap: self.keymap,
         };
         self.app.file_changed(change, &mut cx);
         for module in &mut self.modules {
@@ -854,6 +856,7 @@ impl<A: Application> KitApp<A> {
                 user: &self.user,
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
+                keymap: self.keymap,
             };
             if self.app.run(&id, &mut cx) || self.modules.iter_mut().any(|m| m.run(&id, &mut cx)) {
                 self.apply_requests();
@@ -913,6 +916,7 @@ impl<A: Application> KitApp<A> {
                 user: &self.user,
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
+                keymap: self.keymap,
             };
             module.tick(ctx, &own, &mut cx);
         }
@@ -922,6 +926,7 @@ impl<A: Application> KitApp<A> {
             user: &self.user,
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
+            keymap: self.keymap,
         };
         self.app.tick(ctx, &mut cx);
         self.apply_requests();
@@ -935,6 +940,7 @@ impl<A: Application> KitApp<A> {
                 user: &self.user,
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
+                keymap: self.keymap,
             };
             module.overlay(ctx, &mut cx);
         }
@@ -944,6 +950,7 @@ impl<A: Application> KitApp<A> {
             user: &self.user,
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
+            keymap: self.keymap,
         };
         self.app.overlay(ctx, &mut cx);
     }
@@ -1092,6 +1099,7 @@ impl<A: Application> KitApp<A> {
             side: self.bar_side,
             colors: activity_colors(&palette),
         };
+        let keymap = self.keymap;
         let (app, modules, folder, queue, message, user, requests) = (
             &mut self.app,
             &mut self.modules,
@@ -1108,6 +1116,7 @@ impl<A: Application> KitApp<A> {
                 user,
                 requests,
                 folder,
+                keymap,
             };
             match modules
                 .iter_mut()
@@ -1135,6 +1144,7 @@ impl<A: Application> KitApp<A> {
                 user: &self.user,
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
+                keymap,
             },
         };
         self.dock

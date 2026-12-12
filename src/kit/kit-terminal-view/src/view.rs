@@ -497,7 +497,7 @@ pub(crate) fn show(ui: &mut egui::Ui, tab: &mut Tab, style: &Style) -> Actions {
         let mut copy = false;
         let mut paste = false;
         let mut select_all = false;
-        response.context_menu(|ui| {
+        kit_icons::context_menu(&response, |ui| {
             copy = ui
                 .add_enabled(has_selection, egui::Button::new(t("terminal.copy")))
                 .clicked();

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use kit_commands::CommandQueue;
+use kit_keymap::Keymap;
 use kit_layout::{Container, PanelId, PanelKind};
 use kit_settings::{Layer, resolve_value};
 use serde_json::Value;
@@ -51,12 +52,22 @@ pub struct Context<'a> {
     pub(crate) user: &'a Layer,
     pub(crate) requests: &'a mut Vec<Request>,
     pub(crate) folder: Option<&'a Path>,
+    pub(crate) keymap: &'static Keymap,
 }
 
 impl Context<'_> {
     /// Queues a command; it runs at the end of the frame.
     pub fn command(&mut self, id: impl Into<String>) {
         self.queue.push(id.into());
+    }
+
+    /// The shortcut of a command as the menus show it (`"Ctrl+D"`), if it has one. It follows
+    /// the keyboard layout of the user; a context menu of the application shows it with this.
+    pub fn shortcut(&self, command: &str) -> Option<String> {
+        self.keymap
+            .bindings_for(command)
+            .next()
+            .map(|binding| binding.keys().text())
     }
 
     /// Shows a message at the left of the status bar.

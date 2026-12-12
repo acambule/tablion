@@ -48,6 +48,8 @@ pub struct SettingsTab {
     /// In this order: the key of a setting, the category of settings (all of them that are
     /// not named by key anywhere), or a page of the application.
     pub items: &'static [&'static str],
+    /// The tab is named also when it is the only one of its group.
+    pub titled: bool,
 }
 
 /// The state of the dialog between frames.
@@ -83,6 +85,7 @@ pub(crate) struct Group {
 pub(crate) struct Tab {
     id: &'static str,
     title: String,
+    titled: bool,
     pub(crate) items: Vec<Item>,
 }
 
@@ -163,6 +166,7 @@ pub(crate) fn arrange(
                 tabs.push(Tab {
                     id: tab.id,
                     title: text_or(&format!("settings.tab.{}", tab.id), tab.id),
+                    titled: tab.titled,
                     items,
                 });
             }
@@ -184,6 +188,7 @@ pub(crate) fn arrange(
             tabs: vec![Tab {
                 id,
                 title: category_title(id),
+                titled: false,
                 items,
             }],
         });
@@ -317,6 +322,7 @@ impl<A: Application> KitApp<A> {
                 user: &self.user,
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
+                keymap: self.keymap,
             };
             self.app.settings_apply(&mut cx);
         }
@@ -448,7 +454,7 @@ impl<A: Application> KitApp<A> {
             .find(|t| Some(t.id) == state.tab)
             .or_else(|| group.tabs.first());
         // While searching all that was found is shown, under the titles of the tabs.
-        if group.tabs.len() > 1 && !searching {
+        if (group.tabs.len() > 1 || group.tabs.iter().any(|t| t.titled)) && !searching {
             ui.horizontal(|ui| {
                 for tab in &group.tabs {
                     let selected = chosen.is_some_and(|c| c.id == tab.id);
@@ -487,6 +493,7 @@ impl<A: Application> KitApp<A> {
                                     user: &self.user,
                                     requests: &mut self.requests,
                                     folder: self.folder.as_deref(),
+                                    keymap: self.keymap,
                                 };
                                 self.app.settings_page_ui(page, ui, &mut cx);
                             }

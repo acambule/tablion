@@ -142,7 +142,7 @@ impl ActivityBar<'_> {
         // Right click: choose the side.
         let mut moved = None;
         for response in &responses {
-            response.context_menu(|ui| {
+            kit_icons::context_menu(response, |ui| {
                 for side in [BarSide::Left, BarSide::Right] {
                     let entry = ui.selectable_label(self.side == side, t(side.menu_key()));
                     out.rects.push((format!("menu:{}", side.id()), entry.rect));

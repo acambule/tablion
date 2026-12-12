@@ -5,6 +5,7 @@ use kit_workspaces::{Place, Slot, Split, TabId, WorkspaceId};
 pub enum TabAction {
     Close,
     CloseOthers,
+    CloseToLeft,
     CloseToRight,
     TogglePin,
     Duplicate,

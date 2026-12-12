@@ -1,10 +1,11 @@
 [package]
 name = "kit-shell"
-version = "0.4.0"
+version = "0.4.1"
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+kit-icons = { path = "../kit-icons" }
 kit-commands = { path = "../kit-commands" }
 kit-keymap = { path = "../kit-keymap" }
 kit-layout = { path = "../kit-layout" }

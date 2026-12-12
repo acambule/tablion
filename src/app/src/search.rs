@@ -397,7 +397,7 @@ impl SearchView {
                     if response.double_clicked() {
                         opened = Some(hit.clone());
                     }
-                    response.context_menu(|ui| {
+                    kit_app::context_menu(&response, |ui| {
                         if ui.button(t("search.open")).clicked() {
                             out.push(SearchEvent::Open(self.selected_hits_or(hit)));
                             ui.close();

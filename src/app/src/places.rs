@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use kit_app::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Ui, vec2};
 use kit_app::{t, tf};
-use kit_icons::{IconManager, icon_button, paint_icon};
+use kit_iconpicker::{IconPicker, Outcome};
+use kit_icons::{IconManager, paint_icon};
 use kit_volumes::{Kind as VolumeKind, Volume};
 use tablion_core::{Entry, Group, Kind, Places, PlacesStore, Target, UserDirs, folder_title};
 
@@ -22,24 +23,6 @@ const INDENT: f32 = 14.0;
 fn row_height(ui: &Ui) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Body) + 6.0).max(ROW)
 }
-
-/// The icons a user can choose for an entry.
-const CHOICES: &[&str] = &[
-    "tree.folder",
-    "place.star",
-    "place.home",
-    "place.desktop",
-    "place.documents",
-    "place.downloads",
-    "place.music",
-    "place.pictures",
-    "place.videos",
-    "place.drive",
-    "place.usb",
-    "place.cloud",
-    "place.code",
-    "trash",
-];
 
 /// What the sidebar asks of the application.
 #[derive(Debug, PartialEq, Eq)]
@@ -65,7 +48,9 @@ enum Action {
     Toggle(Kind),
     Rename(u64, String),
     BeginRename(u64),
-    Icon(u64, Option<&'static str>),
+    /// Open the dialog for the icon of an entry, with the one it has.
+    ChooseIcon(u64, String),
+    ResetIcon(u64),
     Hide(u64),
     Show(u64),
     HideGroup(Kind),
@@ -75,8 +60,15 @@ enum Action {
     AddFolders(Vec<PathBuf>),
     AddSeparator,
     Mount(String),
-    Unmount { volume: Volume, eject: bool },
-    Move { id: u64, kind: Kind, index: usize },
+    Unmount {
+        volume: Volume,
+        eject: bool,
+    },
+    Move {
+        id: u64,
+        kind: Kind,
+        index: usize,
+    },
 }
 
 struct Renaming {
@@ -103,6 +95,8 @@ pub struct Sidebar {
     /// The entry that is dragged to another place in the list.
     dragging: Option<u64>,
     icons: IconManager,
+    /// The entry whose icon is being chosen.
+    picking: Option<(u64, Box<IconPicker>)>,
     volumes: Vec<Volume>,
 }
 
@@ -117,6 +111,7 @@ impl Sidebar {
             renaming: None,
             dragging: None,
             icons: IconManager::new(),
+            picking: None,
             volumes: Vec::new(),
         }
     }
@@ -187,6 +182,22 @@ impl Sidebar {
     fn mark_changed(&mut self) {
         if self.changed.is_none() {
             self.changed = Some(Instant::now());
+        }
+    }
+
+    /// Draws the dialog for the icon of an entry, if it is open.
+    pub fn overlay(&mut self, ctx: &egui::Context) {
+        let Some((id, mut picker)) = self.picking.take() else {
+            return;
+        };
+        match picker.show(ctx) {
+            Some(Outcome::Chosen(icon)) => {
+                let icon = Some(icon.as_str()).filter(|i| !i.is_empty());
+                self.places.set_icon(id, icon);
+                self.mark_changed();
+            }
+            Some(Outcome::Cancelled) => {}
+            None => self.picking = Some((id, picker)),
         }
     }
 
@@ -297,7 +308,7 @@ impl Sidebar {
                     vec2(ui.available_width(), ui.available_height().max(8.0)),
                     Sense::click(),
                 );
-                rest.context_menu(|ui| {
+                kit_app::context_menu(&rest, |ui| {
                     if has_hidden && ui.button(t("places.show_hidden")).clicked() {
                         actions.push(Action::ShowAll);
                         ui.close();
@@ -351,7 +362,7 @@ impl Sidebar {
             .iter()
             .filter(|e| e.hidden && !e.absent)
             .collect();
-        response.context_menu(|ui| {
+        kit_app::context_menu(&response, |ui| {
             if group.kind == Kind::Favorites {
                 if let Some(folder) = current
                     && ui.button(t("places.add_current")).clicked()
@@ -409,7 +420,7 @@ impl Sidebar {
                 y: rect.top(),
                 rect,
             });
-            response.context_menu(|ui| {
+            kit_app::context_menu(&response, |ui| {
                 if ui.button(t("places.remove")).clicked() {
                     actions.push(Action::Remove(entry.id));
                     ui.close();
@@ -477,12 +488,11 @@ impl Sidebar {
         } else {
             visuals.text_color()
         };
-        paint_icon(
+        let centre = Pos2::new(rect.left() + INDENT + ICON / 2.0, rect.center().y);
+        kit_iconpicker::paint(
             ui,
-            &mut self.icons,
             entry.icon_name(),
-            Pos2::new(rect.left() + INDENT + ICON / 2.0, rect.center().y),
-            ICON,
+            Rect::from_center_size(centre, vec2(ICON, ICON)),
             text_color,
         );
         let text_left = rect.left() + INDENT + ICON + 8.0;
@@ -584,7 +594,7 @@ impl Sidebar {
         actions: &mut Vec<Action>,
     ) {
         let is_trash = entry.target == Some(Target::Trash);
-        response.context_menu(|ui| {
+        kit_app::context_menu(response, |ui| {
             if let Some(path) = path {
                 if ui.button(t("places.open")).clicked() {
                     actions.push(Action::Go(path.to_path_buf()));
@@ -600,22 +610,14 @@ impl Sidebar {
                 actions.push(Action::BeginRename(entry.id));
                 ui.close();
             }
-            ui.menu_button(t("places.icon"), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.set_max_width(220.0);
-                    for &name in CHOICES {
-                        let on = entry.icon_name() == name;
-                        if icon_button(ui, &mut self.icons, name, "", true, on).clicked() {
-                            actions.push(Action::Icon(entry.id, Some(name)));
-                            ui.close();
-                        }
-                    }
-                });
-                if entry.icon.is_some() && ui.button(t("places.icon_reset")).clicked() {
-                    actions.push(Action::Icon(entry.id, None));
-                    ui.close();
-                }
-            });
+            if ui.button(t("places.icon")).clicked() {
+                actions.push(Action::ChooseIcon(entry.id, entry.icon_name().to_owned()));
+                ui.close();
+            }
+            if entry.icon.is_some() && ui.button(t("places.icon_reset")).clicked() {
+                actions.push(Action::ResetIcon(entry.id));
+                ui.close();
+            }
             if let Some(volume) = &volume {
                 if volume.can_unmount() {
                     if ui.button(t("places.unmount")).clicked() {
@@ -801,8 +803,14 @@ impl Sidebar {
                         changed = true;
                     }
                 }
-                Action::Icon(id, icon) => {
-                    self.places.set_icon(id, icon);
+                Action::ChooseIcon(id, icon) => {
+                    let picker = IconPicker::new(icon)
+                        .own_folder("tablion")
+                        .reset_label(t("places.icon_reset"));
+                    self.picking = Some((id, Box::new(picker)));
+                }
+                Action::ResetIcon(id) => {
+                    self.places.set_icon(id, None);
                     changed = true;
                 }
                 Action::Hide(id) => {

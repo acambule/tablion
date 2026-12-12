@@ -924,6 +924,67 @@ fn the_context_menu_asks_for_programs_and_shows_what_comes_back() {
 }
 
 #[test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test fixture: it writes only into a folder of its own in the temp folder"
+)]
+fn the_menu_of_the_selection_follows_how_much_and_what_is_selected() {
+    let dir = Temp::new("menu-selection");
+    std::fs::write(dir.0.join("b.zip"), b"PK").expect("file");
+    let mut app = KitApp::new(
+        IDENTITY,
+        Tablion::new(Some(dir.0.clone()), None, None),
+        Paths::default(),
+    );
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    wait_for_rows(&mut app, &ctx, &["sub", "a.txt", "b.zip"]);
+
+    desk(&mut app).select_for_test(&["a.txt"]);
+    assert_eq!(
+        desk(&mut app).menu_lines_for_test(),
+        [
+            "file.open",
+            "OpenWith",
+            "-",
+            "file.duplicate",
+            "file.copy",
+            "file.cut",
+            "Compress",
+            "-",
+            "file.rename",
+            "file.trash",
+            "-",
+            "file.properties"
+        ]
+    );
+    // A folder: no program to choose for it.
+    desk(&mut app).select_for_test(&["sub"]);
+    let lines = desk(&mut app).menu_lines_for_test();
+    assert!(!lines.contains(&"OpenWith".to_owned()));
+    assert_eq!(lines.last().map(String::as_str), Some("file.properties"));
+    // Several: nothing to open, and no properties of them all.
+    desk(&mut app).select_for_test(&["a.txt", "b.zip"]);
+    assert_eq!(
+        desk(&mut app).menu_lines_for_test(),
+        [
+            "file.duplicate",
+            "file.copy",
+            "file.cut",
+            "Compress",
+            "-",
+            "file.rename",
+            "file.trash"
+        ]
+    );
+    // Archives only: they can be unpacked, and are not packed once more.
+    desk(&mut app).select_for_test(&["b.zip"]);
+    let lines = desk(&mut app).menu_lines_for_test();
+    assert!(lines.contains(&"Extract".to_owned()));
+    assert!(!lines.contains(&"Compress".to_owned()));
+}
+
+#[test]
 fn open_enters_a_folder_and_open_in_tab_makes_a_tab() {
     let dir = Temp::new("open-cmd");
     let mut app = KitApp::new(

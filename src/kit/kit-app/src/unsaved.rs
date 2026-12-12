@@ -85,6 +85,7 @@ impl<A: Application> KitApp<A> {
                     user: &self.user,
                     requests: &mut self.requests,
                     folder: self.folder.as_deref(),
+                    keymap: self.keymap,
                 };
                 if answer == Answer::Save {
                     if !self.app.save(id, &mut cx) {
