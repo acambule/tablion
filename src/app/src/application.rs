@@ -1186,8 +1186,9 @@ impl Tablion {
         }
         if let Some(config) = kit_settings::config_dir() {
             files.push(config.join("tools.json"));
-            // Only the choice: the packs are shared with other applications.
+            // Not the packs, which are shared with other applications.
             files.push(config.join("iconpack"));
+            files.push(config.join("icons.jsonc"));
         }
         self.tasks.spawn(Spec::lane("save"), move |job| {
             job.send(Report::ResetDone(tablion_core::reset::put_aside(&files)));
@@ -1487,7 +1488,7 @@ impl Application for Tablion {
     }
 
     fn settings_pages(&self) -> &'static [&'static str] {
-        &["iconpacks", "programs", "data"]
+        &["iconpacks", "iconmapping", "programs", "data"]
     }
 
     fn settings_page_ui(&mut self, page: &str, ui: &mut egui::Ui, cx: &mut Context<'_>) {
@@ -1497,6 +1498,11 @@ impl Application for Tablion {
             "iconpacks" => {
                 if let Some(page) = &mut self.icon_packs {
                     page.ui(ui);
+                }
+            }
+            "iconmapping" => {
+                if let Some(page) = &mut self.icon_packs {
+                    page.mapping_ui(ui);
                 }
             }
             _ => {}
@@ -1522,6 +1528,11 @@ impl Application for Tablion {
                 "iconpacks.add_zip",
                 "iconpacks.hint",
             ],
+            "iconmapping" => &[
+                "iconpacks.map.edit",
+                "iconpacks.map.mine",
+                "iconpacks.map.change",
+            ],
             "data" => &[
                 "data.session",
                 "data.session.hint",
@@ -1545,8 +1556,8 @@ impl Application for Tablion {
     }
 
     fn settings_apply(&mut self, _cx: &mut Context<'_>) {
-        if let Some(page) = &mut self.icon_packs {
-            page.apply();
+        if let (Some(page), Some(ctx)) = (&mut self.icon_packs, self.window.get()) {
+            page.apply(ctx);
         }
         if !self.programs_dirty() {
             return;

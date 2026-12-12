@@ -208,6 +208,11 @@ pub const GROUPS: &[SettingsGroup] = &[
                 items: &["iconpacks"],
                 titled: false,
             },
+            SettingsTab {
+                id: "iconmapping",
+                items: &["iconmapping"],
+                titled: false,
+            },
         ],
     },
     SettingsGroup {

@@ -1803,9 +1803,10 @@ dependencies = [
 
 [[package]]
 name = "kit-iconpacks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kit-app",
+ "kit-iconpicker",
  "kit-icons",
  "kit-jsonc",
  "rfd",
@@ -1814,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "kit-iconpicker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kit-app",
  "kit-icons",
@@ -1825,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "kit-icons"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "egui",
  "kit-jsonc",

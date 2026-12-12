@@ -53,6 +53,8 @@ pub struct IconPicker {
     packed: Arc<Vec<Entry>>,
     size: f32,
     reset: Option<String>,
+    /// Only icons of packs can be chosen.
+    packs_only: bool,
     browse: Option<Receiver<Option<PathBuf>>>,
     /// Bring the current value into view once it is listed.
     reveal: bool,
@@ -82,6 +84,7 @@ impl IconPicker {
             packed: Arc::default(),
             size: 24.0,
             reset: None,
+            packs_only: false,
             browse: None,
             reveal: true,
             opened: false,
@@ -93,6 +96,18 @@ impl IconPicker {
     #[must_use]
     pub fn own_folder(mut self, folder: impl Into<String>) -> Self {
         self.query.folders.push(folder.into());
+        self
+    }
+
+    /// Offers the icons of the packs only, so that the value is always `"pack:icon"`. `pack` is
+    /// shown first when the value names no pack of its own (empty: all packs).
+    #[must_use]
+    pub fn packs_only(mut self, pack: impl Into<String>) -> Self {
+        self.packs_only = true;
+        self.tab = Tab::Packs;
+        if self.pack.is_empty() {
+            self.pack = pack.into();
+        }
         self
     }
 
@@ -173,6 +188,11 @@ impl IconPicker {
             let (preview, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
             let color = ui.visuals().text_color();
             paint(ui, &self.value, preview.shrink(4.0), color);
+            if self.packs_only {
+                // Nothing to type or to browse for: the grid is the only way.
+                ui.label(&self.value);
+                return;
+            }
             let layout = Layout::right_to_left(Align::Center);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), layout, |ui| {
                 let browse =
@@ -257,7 +277,10 @@ impl IconPicker {
             ),
         ];
         ui.horizontal(|ui| {
-            for (tab, key, found) in counts {
+            let offered = counts
+                .into_iter()
+                .filter(|(tab, _, _)| !self.packs_only || *tab == Tab::Packs);
+            for (tab, key, found) in offered {
                 let label = match found {
                     Some(found) => format!("{} ({found})", t(key)),
                     None => t(key).to_owned(),

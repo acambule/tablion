@@ -24,6 +24,12 @@ const DEPTH: usize = 6;
 /// Names of packs the applications themselves bring along.
 const RESERVED: [&str; 3] = ["codicons", "kit", "app"];
 
+/// Function to `"pack:icon"`.
+pub type Mapping = BTreeMap<String, String>;
+
+/// The first line of a mapping file written here; a file without it was written by hand.
+const WRITTEN: &str = "// Written by the settings of the icon mapping.\n";
+
 /// What is known about a pack of the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
@@ -65,16 +71,56 @@ impl From<io::Error> for AddError {
     }
 }
 
-/// The folder of the packs and the file in which an application keeps which one it chose.
+/// The folder of the packs, and the files of an application: which pack it chose, and the
+/// changes of the user to the mapping.
 #[derive(Clone, Debug)]
 pub struct Library {
     root: PathBuf,
-    choice: PathBuf,
+    config: PathBuf,
 }
 
 impl Library {
-    pub fn new(root: PathBuf, choice: PathBuf) -> Self {
-        Self { root, choice }
+    /// `config` is the folder of the application with its settings, where `kit_app` looks for
+    /// `icons.jsonc`.
+    pub fn new(root: PathBuf, config: PathBuf) -> Self {
+        Self { root, config }
+    }
+
+    /// The file of the chosen pack.
+    pub fn choice_file(&self) -> PathBuf {
+        self.config.join("iconpack")
+    }
+
+    /// The file of the user's changes to the mapping.
+    pub fn user_file(&self) -> PathBuf {
+        self.config.join("icons.jsonc")
+    }
+
+    /// The user's changes; empty if there are none or the file cannot be read.
+    pub fn user_mapping(&self) -> Mapping {
+        read_object(&self.user_file())
+            .into_iter()
+            .filter_map(|(function, target)| Some((function, target.as_str()?.to_owned())))
+            .collect()
+    }
+
+    pub fn save_user_mapping(&self, mapping: &Mapping) -> io::Result<()> {
+        write_mapping(&self.user_file(), mapping)
+    }
+
+    /// Writes the mapping of a pack. Icons of the pack itself are written without its name, so
+    /// that the file still fits after the folder was renamed.
+    pub fn save_pack_mapping(&self, id: &str, mapping: &Mapping) -> io::Result<()> {
+        check_id(id)?;
+        let own = format!("{id}:");
+        let short: Mapping = mapping
+            .iter()
+            .map(|(function, target)| {
+                let target = target.strip_prefix(&own).unwrap_or(target);
+                (function.clone(), target.to_owned())
+            })
+            .collect();
+        write_mapping(&self.root.join(id).join("mapping.jsonc"), &short)
     }
 
     /// The folder all applications of the kit share: `<data>/kit-iconpacks`.
@@ -195,25 +241,20 @@ impl Library {
 
     /// Removes a pack of the user with its files.
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        // Only a folder directly in the library: an id is a single name.
-        if id_of(Path::new(id)).as_deref() != Some(id) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a pack"));
-        }
+        check_id(id)?;
         fs::remove_dir_all(self.root.join(id))
     }
 
     /// The pack the application chose for its interface.
     pub fn chosen(&self) -> Option<String> {
-        let text = fs::read_to_string(&self.choice).ok()?;
+        let text = fs::read_to_string(self.choice_file()).ok()?;
         Some(text.trim().to_owned()).filter(|id| !id.is_empty())
     }
 
     /// Keeps which pack was chosen; `None` for the standard icons.
     pub fn choose(&self, id: Option<&str>) -> io::Result<()> {
-        if let Some(folder) = self.choice.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        fs::write(&self.choice, id.unwrap_or_default())
+        fs::create_dir_all(&self.config)?;
+        fs::write(self.choice_file(), id.unwrap_or_default())
     }
 }
 
@@ -231,6 +272,47 @@ fn id_of(source: &Path) -> Option<String> {
     }
     let id = id.trim_end_matches('-').to_owned();
     (!id.is_empty()).then_some(id)
+}
+
+/// Only a folder directly in the library: an id is a single name. Folders put there by hand may
+/// have any such name.
+fn check_id(id: &str) -> io::Result<()> {
+    let single = Path::new(id).file_name().is_some_and(|n| n == id) && !id.starts_with('.');
+    if single {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "not a pack"))
+    }
+}
+
+/// Writes a mapping file, or removes it when nothing is mapped. A file written by hand is kept
+/// beside it as `.bak`: its comments would be lost.
+fn write_mapping(file: &Path, mapping: &Mapping) -> io::Result<()> {
+    match fs::read_to_string(file) {
+        Ok(old) if !old.starts_with(WRITTEN) => {
+            let mut backup = file.as_os_str().to_owned();
+            backup.push(".bak");
+            fs::write(backup, old)?;
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // What cannot be read is not written over.
+        Err(e) => return Err(e),
+    }
+    if mapping.is_empty() {
+        return match fs::remove_file(file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let text = serde_json::to_string_pretty(mapping).map_err(io::Error::other)?;
+    // Moved into place, so that there is never half a file.
+    let new = file.with_extension("new");
+    fs::write(&new, format!("{WRITTEN}{text}\n"))?;
+    fs::rename(new, file)
 }
 
 /// A file itself, not a link to one: a link in a pack could point anywhere.

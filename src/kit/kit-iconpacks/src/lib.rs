@@ -5,13 +5,18 @@
 //! its icons stands for which function (`mapping.jsonc`, see [`kit_icons`]); without one its icons
 //! can still be chosen one by one wherever an application offers icons.
 //!
-//! [`Library`] keeps the packs in a folder shared by all applications of the kit; [`Page`] is the
-//! page of the settings that manages them.
+//! [`Library`] keeps the packs in a folder shared by all applications of the kit; [`Page`] has the
+//! two pages of the settings that manage them: the packs, and which icon stands for which
+//! function, for one pack or as changes of the user on top of any pack.
+//!
+//! The functions are shown with the texts `iconfn.<function>`; an application adds those for its
+//! own functions to its catalogs, else the function name is shown.
 
+mod editor;
 mod library;
 mod page;
 
-pub use library::{AddError, Info, Library, Loaded};
+pub use library::{AddError, Info, Library, Loaded, Mapping};
 pub use page::Page;
 
 use kit_app::kit_i18n::{self, Language};

@@ -9,13 +9,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use kit_app::egui::{self, Ui};
 use kit_app::{t, tf};
 
-use crate::library::{AddError, Info, Library, Loaded};
+use crate::editor::Editor;
+use crate::library::{AddError, Info, Library, Loaded, Mapping};
 
 /// The icons of each pack shown in its row.
 const PREVIEW: usize = 8;
 
 enum Report {
-    Loaded(Vec<Loaded>, Option<String>),
+    Loaded(Vec<Loaded>, Option<String>, Mapping),
+    Saved(Result<(), String>),
     Added(Result<Box<Loaded>, AddError>),
     Removed(String, Result<(), String>),
     /// The dialog for a source was closed without one.
@@ -23,14 +25,17 @@ enum Report {
 }
 
 /// A pack of the user as the page keeps it.
-struct Pack {
-    info: Info,
-    mapping: Option<String>,
+pub(crate) struct Pack {
+    pub(crate) info: Info,
+    pub(crate) mapping: Mapping,
 }
 
 pub struct Page {
     library: Library,
-    packs: BTreeMap<String, Pack>,
+    pub(crate) packs: BTreeMap<String, Pack>,
+    /// The user's changes to the mapping, as saved.
+    pub(crate) user: Mapping,
+    pub(crate) editor: Editor,
     /// The pack that draws the interface.
     chosen: Option<String>,
     /// What the user picked on the page and has not applied yet.
@@ -47,6 +52,8 @@ impl Page {
         Self {
             library,
             packs: BTreeMap::new(),
+            user: Mapping::new(),
+            editor: Editor::default(),
             chosen: None,
             pending: None,
             message: None,
@@ -73,7 +80,7 @@ impl Page {
     /// Reads the packs and the choice; call it once at start.
     pub fn load(&mut self, ctx: &egui::Context) {
         self.spawn(ctx, |library| {
-            Report::Loaded(library.load(), library.chosen())
+            Report::Loaded(library.load(), library.chosen(), library.user_mapping())
         });
     }
 
@@ -82,7 +89,8 @@ impl Page {
         while let Ok(report) = self.receiver.try_recv() {
             self.busy = self.busy.saturating_sub(1);
             match report {
-                Report::Loaded(loaded, chosen) => {
+                Report::Loaded(loaded, chosen, user) => {
+                    self.user = user;
                     for pack in loaded {
                         self.keep(pack);
                     }
@@ -97,6 +105,7 @@ impl Page {
                 Report::Removed(id, Ok(())) => {
                     kit_icons::remove_pack(&id);
                     self.packs.remove(&id);
+                    self.editor.forget(&id);
                     if self.chosen.as_deref() == Some(&id) {
                         self.activate(None);
                         self.save_choice();
@@ -106,7 +115,10 @@ impl Page {
                 Report::Removed(_, Err(reason)) => {
                     self.message = Some(tf("iconpacks.failed", &[("reason", &reason)]));
                 }
-                Report::Nothing => {}
+                Report::Saved(Ok(())) | Report::Nothing => {}
+                Report::Saved(Err(reason)) => {
+                    self.message = Some(tf("iconpacks.failed", &[("reason", &reason)]));
+                }
             }
         }
     }
@@ -135,18 +147,25 @@ impl Page {
         kit_icons::add_pack(&id, &pack.icons);
         let kept = Pack {
             info: pack.info,
-            mapping: pack.mapping,
+            mapping: pack
+                .mapping
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
         };
         self.packs.insert(id, kept);
     }
 
     /// Lets the pack `id` draw the interface (`None`: the standard icons).
     fn activate(&mut self, id: Option<String>) {
-        let pack = id.as_ref().and_then(|id| self.packs.get(id));
-        let mapping = pack.and_then(|p| p.mapping.as_deref());
+        let mapping = id
+            .as_ref()
+            .and_then(|id| self.packs.get(id))
+            .map(|p| &p.mapping)
+            .filter(|m| !m.is_empty());
+        let text = mapping.and_then(|m| serde_json::to_string(m).ok());
         // What the mapping names and the pack does not have comes from the standard icons.
-        let _ = kit_icons::set_chosen_mapping(mapping);
-        self.chosen = id.filter(|_| mapping.is_some());
+        let _ = kit_icons::set_chosen_mapping(text.as_deref());
+        self.chosen = id.filter(|_| text.is_some());
     }
 
     fn save_choice(&mut self) {
@@ -156,13 +175,14 @@ impl Page {
         });
     }
 
-    /// Whether the page holds a choice that is not applied yet.
+    /// Whether the pages hold something that is not applied yet.
     pub fn dirty(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| *p != self.chosen)
+        self.pending.as_ref().is_some_and(|p| *p != self.chosen) || self.editor.dirty(self)
     }
 
-    /// "OK" or "Apply" in the settings.
-    pub fn apply(&mut self) {
+    /// "OK" or "Apply" in the settings; `ctx` wakes the window if writing fails.
+    pub fn apply(&mut self, ctx: &egui::Context) {
+        self.apply_mappings(ctx);
         if let Some(choice) = self.pending.take()
             && choice != self.chosen
         {
@@ -171,10 +191,53 @@ impl Page {
         }
     }
 
+    /// Takes over the mappings that were edited and writes them.
+    fn apply_mappings(&mut self, ctx: &egui::Context) {
+        let mut editor = std::mem::take(&mut self.editor);
+        let changed = editor.take_changes(self);
+        self.editor = editor;
+        if changed.is_empty() {
+            return;
+        }
+        for (target, mapping) in &changed {
+            match target {
+                None => {
+                    let text = serde_json::to_string(mapping).ok();
+                    let _ = kit_icons::set_user_mapping(text.as_deref());
+                    self.user = mapping.clone();
+                }
+                Some(id) => {
+                    if let Some(pack) = self.packs.get_mut(id) {
+                        pack.mapping = mapping.clone();
+                        pack.info.mapped = !mapping.is_empty();
+                    }
+                }
+            }
+        }
+        // The pack in use may be one of the edited ones.
+        if self.chosen.is_some() {
+            let chosen = self.chosen.clone();
+            self.activate(chosen.clone());
+            if self.chosen != chosen {
+                self.save_choice();
+            }
+        }
+        self.spawn(ctx, move |library| {
+            let written = changed
+                .iter()
+                .try_for_each(|(target, mapping)| match target {
+                    None => library.save_user_mapping(mapping),
+                    Some(id) => library.save_pack_mapping(id, mapping),
+                });
+            Report::Saved(written.map_err(|e| e.to_string()))
+        });
+    }
+
     /// The dialog is gone: what was not applied is forgotten.
     pub fn closed(&mut self) {
         self.pending = None;
         self.message = None;
+        self.editor = Editor::default();
     }
 
     /// Adds the pack in this folder or ZIP file.
@@ -215,6 +278,19 @@ impl Page {
     }
 
     #[cfg(test)]
+    pub(crate) fn edit_for_test(
+        &mut self,
+        target: Option<&str>,
+        function: &str,
+        icon: Option<&str>,
+    ) {
+        let mut editor = std::mem::take(&mut self.editor);
+        editor.edit_for_test(target);
+        editor.set(self, function, icon.map(str::to_owned));
+        self.editor = editor;
+    }
+
+    #[cfg(test)]
     pub(crate) fn remove_for_test(&mut self, ctx: &egui::Context, id: &str) {
         self.remove(ctx, id.to_owned());
     }
@@ -241,11 +317,15 @@ impl Page {
                 ui.spinner();
             }
         });
+        self.message_row(ui);
+        ui.add_space(4.0);
+        ui.weak(t("iconpacks.hint"));
+    }
+
+    pub(crate) fn message_row(&self, ui: &mut Ui) {
         if let Some(message) = &self.message {
             ui.label(message);
         }
-        ui.add_space(4.0);
-        ui.weak(t("iconpacks.hint"));
     }
 
     fn choice_row(&mut self, ui: &mut Ui) {

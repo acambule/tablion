@@ -48,12 +48,11 @@ fn main() -> kit_app::eframe::Result {
     kit_app::run(identity::IDENTITY, app)
 }
 
-/// The folder of the icon packs and the file of the chosen one.
+/// The folder of the icon packs, and where the chosen one and the user's mapping are kept.
 fn icon_packs() -> Option<kit_iconpacks::Library> {
-    let choice = kit_settings::config_dir()?.join("iconpack");
     Some(kit_iconpacks::Library::new(
         kit_iconpacks::Library::shared_root()?,
-        choice,
+        kit_settings::config_dir()?,
     ))
 }
 

@@ -71,6 +71,14 @@ impl Registry {
         [&self.user, &self.chosen, &self.app, &self.kit]
     }
 
+    /// The `"pack:icon"` of the first of `layers` that names an icon there is.
+    fn target(&self, layers: &[&Mapping], function: &str) -> Option<&'static str> {
+        layers.iter().find_map(|layer| {
+            let target = *layer.get(function)?;
+            self.icon(target).map(|_| target)
+        })
+    }
+
     fn resolve(&self, function: &str) -> Option<&'static str> {
         self.layers()
             .into_iter()
@@ -189,6 +197,19 @@ pub fn names() -> Vec<&'static str> {
     names.sort_unstable();
     names.dedup();
     names
+}
+
+/// The `"pack:icon"` of a function without the chosen pack and without the user's changes: what a
+/// mapping of a pack is laid over.
+pub fn standard_target(function: &str) -> Option<&'static str> {
+    let registry = read();
+    registry.target(&[&registry.app, &registry.kit], function)
+}
+
+/// The `"pack:icon"` of a function without the user's changes: what these are laid over.
+pub fn chosen_target(function: &str) -> Option<&'static str> {
+    let registry = read();
+    registry.target(&[&registry.chosen, &registry.app, &registry.kit], function)
 }
 
 /// The SVG source for a function, or for one icon of a pack named as `"pack:icon"`.

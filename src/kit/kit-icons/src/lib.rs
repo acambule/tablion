@@ -18,8 +18,8 @@ pub use button::{BUTTON, GLYPH, icon_button, paint_icon};
 pub use manager::IconManager;
 pub use menu::{context_menu, icon_at, menu_button_of, menu_item, menu_style, sub_menu};
 pub use registry::{
-    add_pack, names, packs, register, register_mapping, register_pack, remove_pack,
-    set_chosen_mapping, set_user_mapping, svg,
+    add_pack, chosen_target, names, packs, register, register_mapping, register_pack, remove_pack,
+    set_chosen_mapping, set_user_mapping, standard_target, svg,
 };
 pub use render::{Raster, render, render_color};
 

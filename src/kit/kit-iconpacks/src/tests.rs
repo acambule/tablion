@@ -20,7 +20,7 @@ impl Temp {
     }
 
     fn library(&self) -> Library {
-        Library::new(self.0.join("library"), self.0.join("config/iconpack"))
+        Library::new(self.0.join("library"), self.0.join("config"))
     }
 
     fn file(&self, path: &str, content: &str) {
@@ -163,7 +163,7 @@ fn the_chosen_pack_draws_the_interface_after_apply_and_is_remembered() {
 
     page.pending_for_test("page-pack");
     assert!(page.dirty());
-    page.apply();
+    page.apply(&ctx);
     assert!(kit_icons::svg("test.page").is_some());
     assert_eq!(page.chosen(), Some("page-pack"));
     // The choice is written by a thread.
@@ -177,6 +177,74 @@ fn the_chosen_pack_draws_the_interface_after_apply_and_is_remembered() {
     wait(&mut page);
     assert!(page.ids().is_empty() && page.chosen().is_none());
     assert!(kit_icons::svg("page-pack:star").is_none());
+}
+
+#[test]
+fn an_edited_mapping_is_applied_and_written() {
+    let temp = Temp::new("edit");
+    let ctx = egui::Context::default();
+    let mut page = Page::new(temp.library());
+    page.add(&ctx, temp.source("edit-pack"));
+    wait(&mut page);
+
+    page.edit_for_test(Some("edit-pack"), "test.edit", Some("edit-pack:star"));
+    assert!(page.dirty());
+    assert!(
+        kit_icons::svg("test.edit").is_none(),
+        "nothing before apply"
+    );
+    page.apply(&ctx);
+    wait(&mut page);
+    assert!(!page.dirty());
+    // The pack has a mapping now; its own icons are written without its name.
+    let file = temp.0.join("library/edit-pack/mapping.jsonc");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"test.edit\": \"star\""), "{text}");
+    assert!(temp.library().load()[0].info.mapped);
+
+    page.pending_for_test("edit-pack");
+    page.apply(&ctx);
+    assert!(kit_icons::svg("test.edit").is_some());
+
+    // Taking the last entry away removes the file, and the pack is no longer in use.
+    page.edit_for_test(Some("edit-pack"), "test.edit", None);
+    page.apply(&ctx);
+    wait(&mut page);
+    assert!(!file.exists() && page.chosen().is_none());
+    assert!(kit_icons::svg("test.edit").is_none());
+}
+
+#[test]
+fn the_changes_of_the_user_keep_a_file_written_by_hand() {
+    let temp = Temp::new("user");
+    let by_hand = "// mine\n{ \"test.kept\": \"a:b\" }";
+    temp.file("config/icons.jsonc", by_hand);
+    let library = temp.library();
+    let mut mapping = library.user_mapping();
+    assert_eq!(mapping.get("test.kept").map(String::as_str), Some("a:b"));
+    mapping.insert("test.more".into(), "a:c".into());
+    library.save_user_mapping(&mapping).unwrap();
+    library.save_user_mapping(&mapping).unwrap();
+    assert_eq!(library.user_mapping(), mapping);
+    let backup = temp.0.join("config/icons.jsonc.bak");
+    assert_eq!(fs::read_to_string(backup).unwrap(), by_hand);
+    mapping.clear();
+    library.save_user_mapping(&mapping).unwrap();
+    assert!(!library.user_file().exists());
+}
+
+#[test]
+fn the_mapping_page_draws() {
+    crate::register_catalogs();
+    let temp = Temp::new("draw");
+    let ctx = egui::Context::default();
+    let mut page = Page::new(temp.library());
+    for _ in 0..3 {
+        ctx.run_ui(egui::RawInput::default(), |ui| page.mapping_ui(ui))
+            .textures_delta
+            .clear();
+    }
+    assert!(!page.dirty());
 }
 
 #[test]
