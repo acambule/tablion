@@ -1477,6 +1477,39 @@ impl Tablion {
     }
 }
 
+/// The gear at the right end of the line below the sidebar.
+fn settings_button(ui: &mut egui::Ui, cx: &mut Context<'_>) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
+        let visuals = ui.visuals();
+        let lit = response.hovered() || response.has_focus();
+        let color = if lit {
+            ui.painter()
+                .rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
+            visuals.strong_text_color()
+        } else {
+            visuals.weak_text_color()
+        };
+        kit_icons::icon_at(
+            ui.painter(),
+            "activity.settings",
+            rect.center(),
+            24.0,
+            color,
+        );
+        let mut tip = t("command.app.settings").trim_end_matches('…').to_owned();
+        if let Some(keys) = cx.shortcut("app.settings") {
+            tip = format!("{tip} ({keys})");
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t("command.app.settings"))
+        });
+        if response.on_hover_text(tip).clicked() {
+            cx.command("app.settings".to_owned());
+        }
+    });
+}
+
 impl Application for Tablion {
     fn catalogs(&self) -> Catalogs {
         Catalogs {
@@ -1735,6 +1768,11 @@ impl Application for Tablion {
         menus.insert(at, tabs);
     }
 
+    /// The sidebar has no icon column beside it; the button of the settings sits in its corner.
+    fn activity_bar(&self) -> bool {
+        false
+    }
+
     fn views(&self) -> &'static [View] {
         &[View {
             id: "places",
@@ -1746,6 +1784,11 @@ impl Application for Tablion {
         if view != "places" {
             return;
         }
+        // Below the places, which scroll; so it is taken first.
+        egui::Panel::bottom("tablion_places_foot")
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |ui| settings_button(ui, cx));
         let current = self.desk.as_ref().and_then(Desk::current_folder);
         let events = self.sidebar.show(ui, current);
         self.handle_side(events, cx);

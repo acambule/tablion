@@ -384,6 +384,8 @@
   "settings.tab.session": "Session and reset",
   "settings.tab.window": "Window",
   "settings.tab.appearance": "Appearance",
+  "setting.window.activityBarPosition": "Side of the sidebar",
+  "setting.window.activityBarPosition.description": "Which side the sidebar is on.",
   "settings.tab.iconpacks": "Icon packs",
   "settings.category.iconpacks": "Icon packs",
   "settings.tab.iconmapping": "Icon mapping",

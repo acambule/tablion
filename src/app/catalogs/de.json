@@ -384,6 +384,8 @@
   "settings.tab.session": "Sitzung und Zurücksetzen",
   "settings.tab.window": "Fenster",
   "settings.tab.appearance": "Darstellung",
+  "setting.window.activityBarPosition": "Seite der Seitenleiste",
+  "setting.window.activityBarPosition.description": "Auf welcher Seite die Seitenleiste steht.",
   "settings.tab.iconpacks": "Icon-Pakete",
   "settings.category.iconpacks": "Icon-Pakete",
   "settings.tab.iconmapping": "Icon-Zuordnung",

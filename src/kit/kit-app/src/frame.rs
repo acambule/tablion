@@ -256,6 +256,7 @@ impl<A: Application> CommandState for State<'_, A> {
             return enabled;
         }
         match id {
+            "app.toggleActivityBar" => self.app.activity_bar(),
             "app.closeTab" | "app.closeAllTabs" => self.tabs > 0,
             "app.nextTab" | "app.previousTab" => self.tabs > 1,
             _ => {
@@ -321,6 +322,7 @@ impl<A: Application> KitApp<A> {
         let primary = PrimaryState {
             view: views.first().map(|v| v.id.to_owned()),
             sidebar_visible: !views.is_empty(),
+            bar_visible: app.activity_bar(),
             ..PrimaryState::default()
         };
         let layout = default_layout(&app);
@@ -923,7 +925,7 @@ impl<A: Application> KitApp<A> {
                 "app.showWelcome" => self.open_document(PanelId::new(WELCOME_PANEL)),
                 "app.toggleFullscreen" => window::toggle_fullscreen(ctx),
                 "app.toggleSidebar" => self.primary.toggle_sidebar(),
-                "app.toggleActivityBar" => self.primary.toggle_bar(),
+                "app.toggleActivityBar" if self.app.activity_bar() => self.primary.toggle_bar(),
                 "app.moveActivityBar" => {
                     let side = self.bar_side.other();
                     self.set_setting("window.activityBarPosition", side.id().into());

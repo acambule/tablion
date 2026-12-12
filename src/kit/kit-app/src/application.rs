@@ -153,6 +153,13 @@ pub trait Application {
     /// Adds to the "about" dialog, below the name and the version.
     fn about_ui(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
 
+    /// Whether the window has the activity bar, the column of icons beside the sidebar. Without
+    /// it the sidebar shows its first view, and the application offers what the bar had (the
+    /// settings) at a place of its own.
+    fn activity_bar(&self) -> bool {
+        true
+    }
+
     /// The views of the primary sidebar, in the order of the activity bar.
     fn views(&self) -> &'static [View] {
         &[]

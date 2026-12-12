@@ -186,10 +186,56 @@ pub fn action_bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) ->
     ui.allocate_ui_with_layout(size, layout, add).inner
 }
 
-/// A dialog in the middle of the window, with the inner padding every dialog has.
-pub fn modal(ctx: &egui::Context, id: &'static str) -> egui::Modal {
+/// A dialog in the middle of the window, with the inner padding every dialog has. A click beside
+/// it does nothing: a dialog is left with its buttons or with Escape, so that nothing typed in it
+/// is lost by a stray click.
+pub fn modal(ctx: &egui::Context, id: &'static str) -> Modal {
     let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(PADDING);
-    egui::Modal::new(egui::Id::new(id)).frame(frame)
+    Modal(egui::Modal::new(egui::Id::new(id)).frame(frame))
+}
+
+/// See [`modal`].
+pub struct Modal(egui::Modal);
+
+impl Modal {
+    /// Draws the dialog over a dimmed window.
+    pub fn show<T>(
+        self,
+        ctx: &egui::Context,
+        content: impl FnOnce(&mut egui::Ui) -> T,
+    ) -> ModalResponse<T> {
+        let shown = self.0.show(ctx, content);
+        ModalResponse {
+            inner: shown.inner,
+            is_top_modal: shown.is_top_modal,
+            any_popup_open: shown.any_popup_open,
+            response: shown.response,
+        }
+    }
+}
+
+/// What became of a dialog in this frame.
+pub struct ModalResponse<T> {
+    /// What the content returned.
+    pub inner: T,
+    /// No other dialog lies above this one.
+    pub is_top_modal: bool,
+    any_popup_open: bool,
+    response: egui::Response,
+}
+
+impl<T> ModalResponse<T> {
+    /// Whether the user asked to leave the dialog: with Escape (which first closes an open
+    /// dropdown), or because the content called `ui.close()`.
+    pub fn should_close(&self) -> bool {
+        // A closure, so that Escape is taken only by the dialog on top.
+        let escape = || {
+            self.response
+                .ctx
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        };
+        self.response.should_close() || (self.is_top_modal && !self.any_popup_open && escape())
+    }
 }
 
 #[derive(Debug)]
@@ -369,5 +415,55 @@ mod tests {
         assert_eq!(button.height(), HEIGHT);
         let off = label.center() - button.center();
         assert!(off.x.abs() <= 1.0 && off.y.abs() <= 1.0, "{off:?}");
+    }
+}
+
+#[cfg(test)]
+mod modal_tests {
+    use super::*;
+    use eframe::egui::{Context, Event, Key, PointerButton, Pos2, RawInput, pos2, vec2};
+
+    fn frame(ctx: &Context, events: Vec<Event>) -> bool {
+        let mut left = false;
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let shown = modal(ui.ctx(), "dialog").show(ui.ctx(), |ui| {
+                ui.label("content");
+            });
+            left = shown.should_close();
+        })
+        .textures_delta
+        .clear();
+        left
+    }
+
+    #[test]
+    fn a_click_beside_a_dialog_does_not_leave_it_but_escape_does() {
+        let ctx = Context::default();
+        let beside = pos2(5.0, 5.0);
+        for _ in 0..3 {
+            frame(&ctx, vec![Event::PointerMoved(beside)]);
+        }
+        let button = |pressed| Event::PointerButton {
+            pos: beside,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        assert!(!frame(&ctx, vec![button(true)]));
+        assert!(!frame(&ctx, vec![button(false)]));
+        assert!(!frame(&ctx, vec![]));
+        let escape = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        assert!(frame(&ctx, vec![escape]));
     }
 }

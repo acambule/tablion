@@ -173,7 +173,7 @@ impl ViewHost<TabState> for Host<'_> {
 
     fn group_bar_lead_ui(&mut self, ui: &mut Ui) {
         if let Some(burger) = &mut self.burger {
-            // The button stands over the icons of the activity bar.
+            // The button stands in the corner above the sidebar.
             ui.add_space((BURGER_ROOM - kit_app::BURGER) / 2.0);
             burger(ui);
         }

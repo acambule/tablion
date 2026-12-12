@@ -595,3 +595,41 @@ fn lookup_status_bar() -> String {
         .unwrap_or("Show status bar")
         .to_owned()
 }
+
+/// An application that does without the activity bar.
+#[derive(Default)]
+struct NoBar;
+
+impl Application for NoBar {
+    fn catalogs(&self) -> crate::Catalogs {
+        crate::Catalogs { en: "{}", de: "{}" }
+    }
+
+    fn activity_bar(&self) -> bool {
+        false
+    }
+
+    fn views(&self) -> &'static [crate::View] {
+        &[crate::View {
+            id: "files",
+            icon: "activity.files",
+        }]
+    }
+}
+
+#[test]
+fn an_application_can_do_without_the_activity_bar() {
+    let mut kit = KitApp::new(IDENTITY, NoBar, Paths::default());
+    let ctx = egui::Context::default();
+    kit.restore_ui(&kit_session::UiSession {
+        bar_visible: Some(true),
+        ..Default::default()
+    });
+    assert!(!kit.primary.bar_visible, "not even from a saved session");
+    assert_eq!(kit.primary.shown_view(), Some("files"));
+    kit.execute("app.toggleActivityBar", &ctx);
+    ctx.run_ui(egui::RawInput::default(), |ui| kit.frame(ui))
+        .textures_delta
+        .clear();
+    assert!(!kit.primary.bar_visible);
+}

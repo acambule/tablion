@@ -58,7 +58,8 @@ impl<A: Application> KitApp<A> {
             }
         }
         if let Some(v) = ui.bar_visible {
-            self.primary.bar_visible = v;
+            // An application without the bar has none, whatever was saved.
+            self.primary.bar_visible = v && self.app.activity_bar();
         }
         if let Some(v) = ui.sidebar_visible {
             self.primary.sidebar_visible = v;
