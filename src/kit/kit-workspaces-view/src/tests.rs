@@ -34,6 +34,8 @@ struct Harness {
     ws: W,
     view: WorkspacesView,
     events: Vec<Event>,
+    /// Draws the bar of groups on its own before the panes.
+    bar_outside: bool,
 }
 
 impl Harness {
@@ -43,6 +45,7 @@ impl Harness {
             ws,
             view: WorkspacesView::default(),
             events: Vec::new(),
+            bar_outside: false,
         };
         h.settle();
         h
@@ -59,9 +62,13 @@ impl Harness {
             ws,
             view,
             events: seen,
+            bar_outside,
         } = self;
         let mut output = ctx.run_ui(input, |ui| {
             let colors = ViewColors::from_visuals(ui.visuals());
+            if *bar_outside {
+                seen.extend(view.show_group_bar(ui, ws, &mut Host, &colors));
+            }
             seen.extend(view.show(ui, ws, &mut Host, &colors));
         });
         output.textures_delta.clear();
@@ -227,6 +234,23 @@ fn the_split_switch_reports_and_the_panes_follow() {
     assert_eq!(h.view.geometry.panes.len(), 4);
     // The switch moved to the top right pane and is still there once.
     assert_eq!(h.view.geometry.splits.len(), 3);
+}
+
+#[test]
+fn a_bar_of_groups_drawn_on_its_own_is_not_drawn_again() {
+    let (mut w, g, _) = state();
+    let other = w.add_group("Other", "");
+    w.activate_group(g).unwrap();
+    let mut h = Harness::new(w);
+    h.bar_outside = true;
+    h.settle();
+    let bar = h.view.geometry.group_bar.unwrap();
+    assert_eq!(h.view.geometry.chips.len(), 2, "one chip for each group");
+    let top = h.view.geometry.panes[0].rect.min.y;
+    assert!(top >= bar.max.y, "the panes start below the bar");
+    let chip = h.view.geometry.chips.iter().find(|(id, _)| *id == other);
+    h.click(chip.unwrap().1.center());
+    assert_eq!(h.take(), [Event::ActivateGroup(other)]);
 }
 
 #[test]

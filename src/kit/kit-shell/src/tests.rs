@@ -60,6 +60,7 @@ impl Harness {
                 title: "Hero.png — Sample",
                 menus,
                 show_menu: *show_menu,
+                burger: None,
                 logo: None,
                 colors: None,
             };

@@ -252,6 +252,25 @@ Die Schritte werden einzeln besprochen: 1. Schriftgrößen, 2. Über/Info/Credit
 
 **Stand (12.12.2026), Schritt 8 und 9 (Archiv-Menü, Suche und Ansichts-Menü):** Das Menü ausgewählter Archive passt mit Schritt 6 bereits. In der Pfadzeile steht statt des Auges für versteckte Dateien die Lupe (sie öffnet und schließt die Suche); versteckte Dateien schaltet weiter das Ansichts-Menü daneben (und Ctrl+H). Das Ansichts-Menü hat den gemeinsamen Menüstil mit Symbolen, Haken und Tastenkürzeln. **Offen:** „Sortieren nach“ und „Spalten“ haben noch kein Symbol. **Geprüft** an Bildern aus einem temporären Test ohne Fenster; **nicht** im echten Fenster.
 
+**Stand (12.12.2026), Schritt 10 (Menü):** Tablion hat keine Menüleiste und kein Ribbon mehr, sondern wie das Legacy ein Burger-Menü links in der Gruppenleiste mit Einstellungen, Über / Info und Beenden. Die Gruppenleiste ist deshalb auch bei nur einer Gruppe sichtbar; die Einstellungen zu Menüleiste und Ribbon entfallen. Im Kit ist das allgemein: `Application::navigation` (`Selectable` oder `BurgerOnly`), `burger_menu`, `places_burger_menu` mit `Context::burger_menu`, und die Einstellung `window.burgerMenu` blendet das Burger-Menü neben Menüleiste oder Ribbon ein. Kit: `kit-app` 0.14, `kit-shell` 0.5, `kit-settings` 0.4, `kit-icons` 0.8, `kit-workspaces-view` 0.6. Die Gruppenleiste liegt wie im Legacy über die ganze Fensterbreite, also über Aktivitätsleiste und Seitenleiste (`Application::top_ui`, `WorkspacesView::show_group_bar`; `kit-app` 0.15, `kit-workspaces-view` 0.7). Die Gruppen sind Reiter (32 px hoch, runde Ecken, der gezeigte mit Rahmen und farbiger Oberkante) mit Luft darüber, einer 2 px starken Linie darunter und 6 px Abstand zum Rest (`kit-workspaces-view` 0.7.1). **Geprüft** an Bildern aus einem temporären Test ohne Fenster; **nicht** im echten Fenster.
+
+### Phase 9 – Icon-Pakete (nach Phase 8 Schritt 10)
+
+Die Icons der Oberfläche werden nicht mehr fest im Code zugeordnet, sondern über Konfigurationen; weitere Pakete lassen sich hinzufügen. Allgemeine Kit-Funktion (vereinbart 12.12.2026).
+
+- **Zuordnung:** Funktionsname → `paket:icon`. Die Standard-Zuordnung liegt im Kit; Tablion liefert nur seine eigenen Funktionen und Abweichungen.
+- **Rückfallkette:** Änderungen des Nutzers → gewähltes Paket → Standard. Der Standard bleibt einkompiliert.
+- **Mitgelieferte Pakete:** Codicons und die eigenen Zeichnungen als eigenes Paket.
+- **Farbe:** Einfarbige Icons nehmen die Textfarbe an; farbige Pakete werden als farbig gekennzeichnet.
+- **Herunterladen:** feste Liste mit festen Versionen, Prüfsummen und Lizenz, über das vorhandene `curl`; für diese Pakete liefern wir die Zuordnung mit.
+
+Reihenfolge:
+
+1. Zuordnung als Konfiguration, ohne sichtbare Änderung
+2. Pakete hinzufügen, entfernen und wählen; Anzeige in der Icon-Auswahl
+3. Zuordnungs-Editor in den Einstellungen
+4. Herunterladen
+
 ### Nicht im Umfang: Remote
 
 OneDrive, Remote-Clouds, Dateizuordnungen für Remote-Dateien und die Office-Web-Bearbeitung werden vorerst weder gebaut noch vorbereitet. `Location` bleibt ein Enum, damit sich der Bereich später ergänzen lässt. Eingebundene Netzlaufwerke (NFS, SMB, FUSE) sind normale lokale Pfade und bleiben unterstützt.

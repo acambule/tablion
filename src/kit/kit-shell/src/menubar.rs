@@ -81,3 +81,62 @@ fn dynamic_menu(ui: &mut Ui, cmds: &mut Commands<'_>, id: &str) {
         });
     });
 }
+
+/// The side of the button of the burger menu in points.
+pub const BURGER: f32 = 28.0;
+
+/// One line of the burger menu: the entry and the icon in front of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BurgerEntry {
+    pub item: MenuItem,
+    pub icon: Option<&'static str>,
+}
+
+/// The burger menu: a button that opens one short menu, instead of the menu bar or beside it.
+pub fn burger_menu(
+    ui: &mut Ui,
+    cmds: &mut Commands<'_>,
+    entries: &[BurgerEntry],
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(BURGER), egui::Sense::click());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let visuals = ui.visuals();
+    if response.hovered() || open {
+        let fill = visuals.widgets.hovered.bg_fill;
+        ui.painter().rect_filled(rect, 4.0, fill);
+    }
+    let color = visuals.widgets.inactive.fg_stroke.color;
+    kit_icons::icon_at(ui.painter(), "menu", rect.center(), 16.0, color);
+    egui::Popup::menu(&response)
+        .style(kit_icons::menu_style)
+        .show(|ui| {
+            ui.set_min_width(190.0);
+            for entry in entries {
+                match entry.item {
+                    MenuItem::Command(id) => burger_entry(ui, cmds, id, entry.icon),
+                    MenuItem::Dynamic(id) => dynamic_menu(ui, cmds, id),
+                    MenuItem::Separator => {
+                        ui.separator();
+                    }
+                }
+            }
+        });
+    response
+}
+
+fn burger_entry(ui: &mut Ui, cmds: &mut Commands<'_>, id: &str, icon: Option<&str>) {
+    let Some(def) = cmds.registry.get(id) else {
+        return;
+    };
+    let mut button = kit_icons::menu_button_of(ui, icon, &def.title());
+    if let Some(text) = (cmds.shortcut)(id) {
+        button = button.shortcut_text(text);
+    }
+    if def.toggle {
+        button = button.selected(cmds.state.checked(id).unwrap_or(false));
+    }
+    if ui.add_enabled(cmds.state.enabled(id), button).clicked() {
+        cmds.queue.push(id);
+        ui.close();
+    }
+}

@@ -269,6 +269,8 @@ impl<A: Application> KitApp<A> {
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
             keymap: self.keymap,
+            registry: &self.registry,
+            burger: &self.burger,
         };
         self.app.about_actions(ui, &mut cx);
     }
@@ -282,6 +284,8 @@ impl<A: Application> KitApp<A> {
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
             keymap: self.keymap,
+            registry: &self.registry,
+            burger: &self.burger,
         };
         if self.app.about_dialog(ui, &mut cx) {
             return;

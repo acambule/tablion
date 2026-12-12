@@ -1,6 +1,6 @@
 use kit_app::egui::{
-    self, Align2, Color32, Id, Key, LayerId, Order, Rect, Response, Sense, Stroke, TextStyle, Ui,
-    UiBuilder, pos2, vec2,
+    self, Align2, Color32, CornerRadius, Id, Key, LayerId, Order, Rect, Response, Sense, Stroke,
+    TextStyle, Ui, UiBuilder, pos2, vec2,
 };
 use kit_app::{egui::Visuals, t};
 use kit_workspaces::{Place, Slot, Split, Tab, TabId, Workspace, WorkspaceId, Workspaces};
@@ -9,11 +9,41 @@ use crate::bars;
 use crate::event::{Event, GroupAction, TabAction};
 use crate::layout::{pane_rects, plan_tabs};
 
-pub const GROUP_BAR_HEIGHT: f32 = 30.0;
+/// The smallest height of a tab of a group; it grows with the font.
+pub const GROUP_TAB_HEIGHT: f32 = 32.0;
+/// Room above the tabs of the groups.
+const GROUP_TOP: f32 = 6.0;
+/// The line the tabs of the groups stand on.
+const GROUP_LINE: f32 = 2.0;
+/// Room below that line, so that what follows does not touch it.
+const GROUP_GAP: f32 = 6.0;
+/// Room at both sides of the name of a group.
+const GROUP_PAD: f32 = 18.0;
+/// The top corners of the tab of a group.
+const GROUP_CORNERS: CornerRadius = CornerRadius {
+    nw: 6,
+    ne: 6,
+    sw: 0,
+    se: 0,
+};
 pub const TAB_BAR_HEIGHT: f32 = 30.0;
 /// A bar with tabs is at least `smallest` high and grows with the font.
 fn bar_height(ui: &Ui, smallest: f32) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Body) + 12.0).max(smallest)
+}
+
+/// The height of the whole bar of groups.
+fn group_bar_height(ui: &Ui) -> f32 {
+    let tab = (ui.text_style_height(&egui::TextStyle::Body) + 16.0).max(GROUP_TAB_HEIGHT);
+    GROUP_TOP + tab + GROUP_LINE + GROUP_GAP
+}
+
+/// The part of the bar of groups the tabs stand in.
+fn group_tabs_area(bar: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(bar.min.x, bar.min.y + GROUP_TOP),
+        pos2(bar.max.x, bar.max.y - GROUP_GAP - GROUP_LINE),
+    )
 }
 
 const PAD: f32 = 10.0;
@@ -69,6 +99,15 @@ pub trait ViewHost<T> {
     /// was given; an unknown name is to be left unpainted.
     fn paint_group_icon(&mut self, _ui: &Ui, _name: &str, _rect: Rect, _color: Color32) {}
 
+    /// The room the application wants at the left of the bar of groups, for a button of its own
+    /// (a burger menu). With room wanted the bar is there also for a single group.
+    fn group_bar_lead(&self) -> f32 {
+        0.0
+    }
+
+    /// Draws into that room.
+    fn group_bar_lead_ui(&mut self, _ui: &mut Ui) {}
+
     /// Draws the body of a pane for its shown tab.
     fn pane_ui(&mut self, ui: &mut Ui, group: WorkspaceId, slot: Slot, tab: &Tab<T>, focused: bool);
 
@@ -110,6 +149,8 @@ enum Drag {
 /// The drawing state: what is being dragged and where things were.
 #[derive(Default)]
 pub struct WorkspacesView {
+    /// The bar of groups of this frame was drawn by `show_group_bar`.
+    bar_outside: bool,
     drag: Option<Drag>,
     /// What files are dragged over and since when (egui time), for bringing it to the front.
     pub(crate) dwell: Option<((u8, u64), f64)>,
@@ -219,20 +260,17 @@ impl WorkspacesView {
         colors: &ViewColors,
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        self.geometry = Geometry::default();
-        match self.drag {
-            Some(Drag::Tab(t)) if ws.tab(t).is_none() => self.drag = None,
-            Some(Drag::Group(g)) if ws.group(g).is_none() => self.drag = None,
-            _ => {}
+        // The bar may have been drawn elsewhere in this frame (`show_group_bar`); its places
+        // are then still the ones a drag is about.
+        let outside = std::mem::take(&mut self.bar_outside);
+        if !outside {
+            self.begin(ws);
         }
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, colors.body);
         let mut top = area.min.y;
-        if ws.groups().len() > 1 {
-            let bar = Rect::from_min_size(
-                area.min,
-                vec2(area.width(), bar_height(ui, GROUP_BAR_HEIGHT)),
-            );
+        if !outside && Self::has_group_bar(ws, host) {
+            let bar = Rect::from_min_size(area.min, vec2(area.width(), group_bar_height(ui)));
             self.group_bar(ui, ws, host, colors, bar, &mut events);
             top = bar.max.y;
         }
@@ -257,7 +295,45 @@ impl WorkspacesView {
         events
     }
 
+    /// What a new frame forgets: the places of the last one, and a drag of what is gone.
+    fn begin<T>(&mut self, ws: &Workspaces<T>) {
+        self.geometry = Geometry::default();
+        match self.drag {
+            Some(Drag::Tab(t)) if ws.tab(t).is_none() => self.drag = None,
+            Some(Drag::Group(g)) if ws.group(g).is_none() => self.drag = None,
+            _ => {}
+        }
+    }
+
     // ---- bar of groups ----
+
+    /// There is a bar with more than one group, or when the application wants room in it.
+    fn has_group_bar<T>(ws: &Workspaces<T>, host: &dyn ViewHost<T>) -> bool {
+        ws.groups().len() > 1 || host.group_bar_lead() > 0.0
+    }
+
+    /// Draws the bar of groups on its own, at the top of `ui`, for a window where it spans more
+    /// than the panes (above a side bar). Call it before [`WorkspacesView::show`] in the same
+    /// frame, which then draws the panes only.
+    pub fn show_group_bar<T>(
+        &mut self,
+        ui: &mut Ui,
+        ws: &Workspaces<T>,
+        host: &mut dyn ViewHost<T>,
+        colors: &ViewColors,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.begin(ws);
+        self.bar_outside = true;
+        if Self::has_group_bar(ws, host) {
+            let area = ui.available_rect_before_wrap();
+            let height = group_bar_height(ui);
+            let bar = Rect::from_min_size(area.min, vec2(area.width(), height));
+            self.group_bar(ui, ws, host, colors, bar, &mut events);
+            ui.allocate_rect(bar, Sense::hover());
+        }
+        events
+    }
 
     fn group_bar<T>(
         &mut self,
@@ -270,9 +346,24 @@ impl WorkspacesView {
     ) {
         self.geometry.group_bar = Some(bar);
         let painter = ui.painter_at(bar);
-        painter.rect_filled(bar, 0.0, colors.bar);
+        let tabs = group_tabs_area(bar);
+        painter.rect_filled(bar, 0.0, colors.body);
+        painter.rect_filled(
+            Rect::from_min_max(bar.min, pos2(bar.max.x, tabs.max.y)),
+            0.0,
+            colors.bar,
+        );
         let font = TextStyle::Body.resolve(ui.style());
         let mut x = bar.min.x + 4.0;
+        let lead = host.group_bar_lead();
+        if lead > 0.0 {
+            let room = Rect::from_min_size(pos2(x, tabs.min.y), vec2(lead, tabs.height()));
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(layout), |ui| {
+                host.group_bar_lead_ui(ui)
+            });
+            x += lead + 4.0;
+        }
         for g in ws.groups() {
             let active = g.id == ws.active_id();
             let has_icon = !g.icon.is_empty();
@@ -283,11 +374,10 @@ impl WorkspacesView {
             };
             let galley = painter.layout_no_wrap(g.name.clone(), font.clone(), color);
             let width = galley.size().x
-                + 2.0 * PAD
+                + 2.0 * GROUP_PAD
                 + if has_icon { 20.0 } else { 0.0 }
                 + if self.group_close { CLOSE } else { 0.0 };
-            let chip =
-                Rect::from_min_size(pos2(x, bar.min.y + 3.0), vec2(width, bar.height() - 3.0));
+            let chip = Rect::from_min_size(pos2(x, tabs.min.y), vec2(width, tabs.height()));
             x += width + 2.0;
             self.geometry.chips.push((g.id, chip));
             let response = ui.interact(chip, Id::new(("ws_chip", g.id.0)), Sense::click_and_drag());
@@ -309,15 +399,30 @@ impl WorkspacesView {
                     events.push(Event::ActivateGroup(g.id));
                 }
             }
+            // Every group is a tab: the shown one stands out with a frame and a mark on top,
+            // the others are only hinted at.
             let fill = if active {
                 colors.tab_active
             } else if response.hovered() {
                 colors.tab_hovered
             } else {
-                colors.bar
+                colors.tab_hovered.gamma_multiply(0.45)
             };
-            painter.rect_filled(chip, 4.0, fill);
-            let mut text_x = chip.min.x + PAD;
+            painter.rect_filled(chip, GROUP_CORNERS, fill);
+            if active {
+                painter.rect_stroke(
+                    chip,
+                    GROUP_CORNERS,
+                    Stroke::new(1.0, colors.line),
+                    egui::StrokeKind::Inside,
+                );
+                // The mark follows the round corners: the tab again, cut to its upper edge.
+                let edge = Rect::from_min_size(chip.min, vec2(chip.width(), 3.0));
+                painter
+                    .with_clip_rect(edge)
+                    .rect_filled(chip, GROUP_CORNERS, colors.accent);
+            }
+            let mut text_x = chip.min.x + GROUP_PAD;
             if has_icon {
                 let icon =
                     Rect::from_center_size(pos2(text_x + 8.0, chip.center().y), vec2(16.0, 16.0));
@@ -331,7 +436,7 @@ impl WorkspacesView {
             );
             if self.group_close {
                 let close = Rect::from_center_size(
-                    pos2(chip.max.x - PAD / 2.0 - CLOSE / 2.0, chip.center().y),
+                    pos2(chip.max.x - 6.0 - CLOSE / 2.0, chip.center().y),
                     vec2(CLOSE, CLOSE),
                 );
                 let button =
@@ -346,7 +451,7 @@ impl WorkspacesView {
             group_menu(&response, self.group_menu, g.id, ws.groups().len(), events);
         }
         let plus = Rect::from_min_size(
-            pos2(x + 2.0, bar.min.y + (bar.height() - BUTTON) / 2.0),
+            pos2(x + 4.0, tabs.center().y - BUTTON / 2.0),
             vec2(BUTTON, BUTTON),
         );
         self.geometry.new_group = Some(plus);
@@ -365,8 +470,8 @@ impl WorkspacesView {
         );
         painter.hline(
             bar.x_range(),
-            bar.max.y - 0.5,
-            Stroke::new(1.0, colors.line),
+            tabs.max.y + GROUP_LINE / 2.0,
+            Stroke::new(GROUP_LINE, colors.line),
         );
     }
 
@@ -772,7 +877,11 @@ impl WorkspacesView {
                     None => others.last().map(|(_, r)| r.max.x + 1.0),
                 };
                 if let (Some(x), Some(bar)) = (x, self.geometry.group_bar) {
-                    painter.vline(x, bar.y_range(), Stroke::new(2.0, colors.accent));
+                    painter.vline(
+                        x,
+                        group_tabs_area(bar).y_range(),
+                        Stroke::new(2.0, colors.accent),
+                    );
                 }
             }
             None => {}

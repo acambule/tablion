@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use eframe::egui;
+use kit_commands::menu::MenuItem;
 use kit_commands::menu::{Menu, default_menus};
 use kit_commands::ribbon::{Ribbon, default_ribbon};
 use kit_commands::{CommandQueue, CommandState, Registry};
@@ -12,9 +13,9 @@ use kit_layout::{Container, DockLayout, PanelId, PanelKind};
 use kit_session::{GlobalSession, SessionStore, WindowGeometry};
 use kit_settings::{Layer, Resolved, resolve, user_settings_path};
 use kit_shell::{
-    ActivityBar, ActivityEvent, ActivityItem, BarSide, Commands, DockUi, KeyDispatcher, KeyEvent,
-    PanelHost, PrimaryState, RibbonBar, RibbonState, StatusBar, StatusItem, StatusItems,
-    StatusSide, TitleBar, WindowSync, key_context, show_primary, window,
+    ActivityBar, ActivityEvent, ActivityItem, BarSide, BurgerEntry, Commands, DockUi,
+    KeyDispatcher, KeyEvent, PanelHost, PrimaryState, RibbonBar, RibbonState, StatusBar,
+    StatusItem, StatusItems, StatusSide, TitleBar, WindowSync, key_context, show_primary, window,
 };
 
 use crate::context::{Context, DOCUMENT, Request, file_of, file_tab};
@@ -25,7 +26,7 @@ use crate::settings::{load_user, write_setting};
 use crate::themes::{
     Themes, activity_colors, dock_colors, ribbon_colors, status_colors, title_colors,
 };
-use crate::{Application, Catalogs, DE, EN, FileChange, Identity, Module, View};
+use crate::{Application, Catalogs, DE, EN, FileChange, Identity, Module, Navigation, View};
 
 /// Id of the welcome tab in the dock layout.
 pub(crate) const WELCOME_PANEL: &str = "welcome";
@@ -169,6 +170,9 @@ pub struct KitApp<A: Application> {
     menus: Vec<Menu>,
     ribbon_def: Ribbon,
     pub(crate) ribbon: bool,
+    /// The application offers the burger menu only.
+    burger_only: bool,
+    pub(crate) burger: Vec<BurgerEntry>,
     ribbon_state: RibbonState,
     pub(crate) keymap: &'static Keymap,
     pub(crate) queue: CommandQueue,
@@ -280,6 +284,18 @@ impl<A: Application> KitApp<A> {
         app.menus(&mut menus);
         let mut ribbon_def = default_ribbon();
         app.ribbon(&mut ribbon_def);
+        let burger = app
+            .burger_menu()
+            .into_iter()
+            .map(|item| BurgerEntry {
+                item,
+                icon: match item {
+                    MenuItem::Command(id) => app.command_icon(id).or_else(|| command_icon(id)),
+                    _ => None,
+                },
+            })
+            .collect();
+        let burger_only = app.navigation() == Navigation::BurgerOnly;
         let views = all_views(&app, &modules);
         let primary = PrimaryState {
             view: views.first().map(|v| v.id.to_owned()),
@@ -289,7 +305,9 @@ impl<A: Application> KitApp<A> {
         let layout = default_layout(&app);
         let mut kit = Self {
             keymap: load_keymap(paths.config.as_deref(), &settings.keybindings_layout),
-            ribbon: settings.navigation.trim().eq_ignore_ascii_case("ribbon"),
+            ribbon: !burger_only && settings.navigation.trim().eq_ignore_ascii_case("ribbon"),
+            burger_only,
+            burger,
             bar_side: BarSide::parse(&settings.activity_bar_position),
             status_visible: settings.status_bar,
             identity,
@@ -524,7 +542,8 @@ impl<A: Application> KitApp<A> {
             }
             "window.language" => set_language(Language::from_setting(&self.settings.language)),
             "window.navigation" => {
-                self.ribbon = self.settings.navigation.eq_ignore_ascii_case("ribbon");
+                self.ribbon =
+                    !self.burger_only && self.settings.navigation.eq_ignore_ascii_case("ribbon");
             }
             "window.activityBarPosition" => {
                 self.bar_side = BarSide::parse(&self.settings.activity_bar_position);
@@ -715,6 +734,8 @@ impl<A: Application> KitApp<A> {
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
             keymap: self.keymap,
+            registry: &self.registry,
+            burger: &self.burger,
         };
         if self.app.open_file(path, preview, &mut cx)
             || self
@@ -769,6 +790,8 @@ impl<A: Application> KitApp<A> {
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
             keymap: self.keymap,
+            registry: &self.registry,
+            burger: &self.burger,
         };
         self.app.file_changed(change, &mut cx);
         for module in &mut self.modules {
@@ -857,6 +880,8 @@ impl<A: Application> KitApp<A> {
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
                 keymap: self.keymap,
+                registry: &self.registry,
+                burger: &self.burger,
             };
             if self.app.run(&id, &mut cx) || self.modules.iter_mut().any(|m| m.run(&id, &mut cx)) {
                 self.apply_requests();
@@ -887,7 +912,7 @@ impl<A: Application> KitApp<A> {
                     self.layout.set_visible(Container::Bottom, !visible);
                 }
                 "app.toggleStatusBar" => self.status_visible = !self.status_visible,
-                "app.toggleRibbon" => {
+                "app.toggleRibbon" if !self.burger_only => {
                     let next = if self.ribbon { "menu" } else { "ribbon" };
                     self.set_setting("window.navigation", next.into());
                 }
@@ -917,6 +942,8 @@ impl<A: Application> KitApp<A> {
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
                 keymap: self.keymap,
+                registry: &self.registry,
+                burger: &self.burger,
             };
             module.tick(ctx, &own, &mut cx);
         }
@@ -927,6 +954,8 @@ impl<A: Application> KitApp<A> {
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
             keymap: self.keymap,
+            registry: &self.registry,
+            burger: &self.burger,
         };
         self.app.tick(ctx, &mut cx);
         self.apply_requests();
@@ -941,6 +970,8 @@ impl<A: Application> KitApp<A> {
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
                 keymap: self.keymap,
+                registry: &self.registry,
+                burger: &self.burger,
             };
             module.overlay(ctx, &mut cx);
         }
@@ -951,6 +982,8 @@ impl<A: Application> KitApp<A> {
             requests: &mut self.requests,
             folder: self.folder.as_deref(),
             keymap: self.keymap,
+            registry: &self.registry,
+            burger: &self.burger,
         };
         self.app.overlay(ctx, &mut cx);
     }
@@ -1030,21 +1063,33 @@ impl<A: Application> KitApp<A> {
             dynamic: &dynamic,
             current: &current,
         };
+        let menu_bar = !self.burger_only && self.settings.menu_bar && !self.ribbon;
+        // Without a menu bar and a ribbon the burger menu is the only way, so it is there then.
+        let burger = self.burger_only || self.settings.burger_menu || !(menu_bar || self.ribbon);
+        let burger = (burger && !self.app.places_burger_menu()).then_some(self.burger.as_slice());
         if custom {
             let bar = TitleBar {
                 title,
                 menus: &self.menus,
-                show_menu: self.settings.menu_bar && !self.ribbon,
+                show_menu: menu_bar,
+                burger,
                 logo: None,
                 colors: Some(title_colors(&palette)),
             };
             if bar.show_panel(ui, &mut commands).close_requested {
                 commands.queue.push("app.quit");
             }
-        } else if self.settings.menu_bar && !self.ribbon {
-            // The window manager draws the title bar; the menu gets a bar of its own.
+        } else if menu_bar || burger.is_some() {
+            // The window manager draws the title bar; the menus get a bar of their own.
             egui::Panel::top("kit_menu_bar").show(ui, |ui| {
-                kit_shell::menubar::menu_bar(ui, &self.menus, &mut commands);
+                ui.horizontal(|ui| {
+                    if let Some(entries) = burger {
+                        kit_shell::burger_menu(ui, &mut commands, entries);
+                    }
+                    if menu_bar {
+                        kit_shell::menubar::menu_bar(ui, &self.menus, &mut commands);
+                    }
+                });
             });
         }
 
@@ -1060,6 +1105,24 @@ impl<A: Application> KitApp<A> {
                     .and_then(|name| icons.texture(&ctx, name, 24.0))
             };
             bar.show_panel(ui, &mut self.ribbon_state, &mut commands, &mut lookup);
+        }
+
+        // A bar of the application spans the window too, so it comes before the side panels.
+        if self.app.has_top_bar() {
+            let mut cx = Context {
+                queue: &mut self.queue,
+                message: &mut self.message,
+                user: &self.user,
+                requests: &mut self.requests,
+                folder: self.folder.as_deref(),
+                keymap: self.keymap,
+                registry: &self.registry,
+                burger: &self.burger,
+            };
+            egui::Panel::top("kit_app_top")
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .show(ui, |ui| self.app.top_ui(ui, &mut cx));
         }
 
         // The status bar spans the whole window width, so it comes before the side panels.
@@ -1100,6 +1163,7 @@ impl<A: Application> KitApp<A> {
             colors: activity_colors(&palette),
         };
         let keymap = self.keymap;
+        let (registry, burger) = (&self.registry, self.burger.as_slice());
         let (app, modules, folder, queue, message, user, requests) = (
             &mut self.app,
             &mut self.modules,
@@ -1117,6 +1181,8 @@ impl<A: Application> KitApp<A> {
                 requests,
                 folder,
                 keymap,
+                registry,
+                burger,
             };
             match modules
                 .iter_mut()
@@ -1145,6 +1211,8 @@ impl<A: Application> KitApp<A> {
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
                 keymap,
+                registry: &self.registry,
+                burger: &self.burger,
             },
         };
         self.dock
@@ -1187,6 +1255,8 @@ fn command_icon(id: &str) -> Option<&'static str> {
         "app.showWelcome" => "panel.welcome",
         "app.showShortcuts" => "help.shortcuts",
         "app.about" => "help.about",
+        "app.settings" => "activity.settings",
+        "app.quit" => "app.quit",
         "app.toggleSidebar" => "view.sidebar",
         "app.toggleBottomPanel" => "status.bottom",
         "app.language" => "status.language",

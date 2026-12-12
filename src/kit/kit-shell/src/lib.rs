@@ -32,7 +32,7 @@ pub use activity::{
 };
 pub use dock::{DockColors, DockEvent, DockUi, PanelHost};
 pub use keys::{KeyDispatcher, KeyEvent, key_context};
-pub use menubar::Commands;
+pub use menubar::{BURGER, BurgerEntry, Commands, burger_menu};
 pub use primary::{PrimaryOutput, PrimaryState, show_primary};
 pub use ribbon::{RibbonBar, RibbonColors, RibbonState};
 pub use side::{BarSide, side_at};

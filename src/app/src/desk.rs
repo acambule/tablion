@@ -150,15 +150,35 @@ pub struct Desk {
     trashes: Option<Vec<PathBuf>>,
     /// The shortcuts of the commands of the context menus.
     shortcuts: Arc<HashMap<&'static str, String>>,
+    /// What was asked for in the bar of groups, for the next [`Desk::show`].
+    bar_events: Vec<Event>,
 }
+
+/// The room of the burger menu in the bar of groups.
+const BURGER_ROOM: f32 = 40.0;
 
 /// The part of the desk the view draws into: the live panes, and what they report.
 struct Host<'a> {
     live: &'a mut HashMap<TabId, Pane>,
     reports: Vec<(TabId, PaneEvent)>,
+    /// Draws the button of the burger menu, at the left of the bar of groups (only while that
+    /// bar is drawn).
+    burger: Option<&'a mut dyn FnMut(&mut Ui)>,
 }
 
 impl ViewHost<TabState> for Host<'_> {
+    fn group_bar_lead(&self) -> f32 {
+        BURGER_ROOM
+    }
+
+    fn group_bar_lead_ui(&mut self, ui: &mut Ui) {
+        if let Some(burger) = &mut self.burger {
+            // The button stands over the icons of the activity bar.
+            ui.add_space((BURGER_ROOM - kit_app::BURGER) / 2.0);
+            burger(ui);
+        }
+    }
+
     fn tab_title(&self, tab: &Tab<TabState>) -> String {
         if kit_fs::trash::is_location(&tab.data.folder) {
             return t("tab.trash").to_owned();
@@ -243,6 +263,7 @@ impl Desk {
             wake,
             icons: IconManager::new(),
             dialog: None,
+            bar_events: Vec::new(),
             shortcuts: Arc::default(),
             home,
             notice,
@@ -440,6 +461,21 @@ impl Desk {
         }
     }
 
+    /// Draws the bar with the burger menu and the groups, across the whole window. What the
+    /// user asks for in it is carried out with the rest of the desk, by [`Desk::show`].
+    pub fn show_bar(&mut self, ui: &mut Ui, burger: &mut dyn FnMut(&mut Ui)) {
+        let colors = ViewColors::from_visuals(ui.visuals());
+        let mut host = Host {
+            live: &mut self.live,
+            reports: Vec::new(),
+            burger: Some(burger),
+        };
+        let events = self
+            .view
+            .show_group_bar(ui, &self.groups, &mut host, &colors);
+        self.bar_events.extend(events);
+    }
+
     /// Draws the desk into `ui` and carries out what the user asked for.
     pub fn show(&mut self, ui: &mut Ui) -> Vec<Effect> {
         let mut effects = Vec::new();
@@ -452,8 +488,10 @@ impl Desk {
         let mut host = Host {
             live: &mut self.live,
             reports: Vec::new(),
+            burger: None,
         };
-        let events = self.view.show(ui, &self.groups, &mut host, &colors);
+        let mut events = std::mem::take(&mut self.bar_events);
+        events.extend(self.view.show(ui, &self.groups, &mut host, &colors));
         let reports = host.reports;
         // After everything is drawn: the hint at the pointer, and what was dropped where.
         effects.extend(kit_dnd::leaving(ui.ctx()).map(Effect::DragOut));

@@ -7,7 +7,7 @@ use egui::{
 };
 use kit_commands::menu::Menu;
 
-use crate::menubar::{Commands, menu_bar};
+use crate::menubar::{BURGER, BurgerEntry, Commands, burger_menu, menu_bar};
 use crate::window::{is_maximized, toggle_maximized};
 
 /// Height of the title bar in points.
@@ -47,6 +47,8 @@ pub struct TitleBar<'a> {
     pub menus: &'a [Menu],
     /// Show the menu (setting `window.menuBar`); false for a ribbon-only window.
     pub show_menu: bool,
+    /// The entries of the burger menu at the left of the bar, if the window has one here.
+    pub burger: Option<&'a [BurgerEntry]>,
     /// The logo at the left edge, if there is one.
     pub logo: Option<TextureId>,
     /// The colors; `None` takes them from the egui visuals.
@@ -168,13 +170,24 @@ impl TitleBar<'_> {
             None => NO_LOGO_SLOT,
         };
 
-        // Menu on the left.
-        let mut menu_right = rect.min.x + slot + 8.0;
-        if self.show_menu {
-            let menu_rect = Rect::from_min_max(
-                pos2(rect.min.x + slot, rect.min.y),
-                pos2(minimize.min.x, rect.max.y),
+        // Burger and menu on the left.
+        let mut left = rect.min.x + slot;
+        if let Some(entries) = self.burger {
+            let area = Rect::from_min_max(pos2(left, rect.min.y), pos2(minimize.min.x, rect.max.y));
+            ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(area)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    burger_menu(ui, cmds, entries);
+                },
             );
+            left += BURGER + 4.0;
+        }
+        let mut menu_right = left + 8.0;
+        if self.show_menu {
+            let menu_rect =
+                Rect::from_min_max(pos2(left, rect.min.y), pos2(minimize.min.x, rect.max.y));
             let mut used_right = menu_rect.min.x;
             ui.scope_builder(
                 UiBuilder::new()

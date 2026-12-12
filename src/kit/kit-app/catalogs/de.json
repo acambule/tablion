@@ -69,6 +69,8 @@
   "setting.keybindings.layout.description": "Kennung eines eingebauten oder eigenen Tastaturlayouts. Eigene Änderungen in keybindings.json gelten zusätzlich.",
   "setting.window.titleBarStyle": "Titelleiste",
   "setting.window.titleBarStyle.description": "Wer die Titelleiste zeichnet: die Anwendung (mit Menü) oder der Fenstermanager. Wirkt nach einem Neustart.",
+  "setting.window.burgerMenu": "Burger-Menü anzeigen",
+  "setting.window.burgerMenu.description": "Das Burger-Menü zeigen, allein oder neben der Menüleiste.",
   "setting.window.menuBar": "Menüleiste anzeigen",
   "setting.window.menuBar.description": "Die Menüleiste beim Start anzeigen.",
   "setting.window.statusBar": "Statusleiste anzeigen",

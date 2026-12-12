@@ -2,10 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use kit_commands::CommandQueue;
+use kit_commands::{CommandQueue, CommandState, Registry};
 use kit_keymap::Keymap;
 use kit_layout::{Container, PanelId, PanelKind};
 use kit_settings::{Layer, resolve_value};
+use kit_shell::{BurgerEntry, Commands};
 use serde_json::Value;
 
 /// A wish concerning the tabs; the kit carries it out after the frame is drawn.
@@ -46,6 +47,19 @@ pub enum FileChange {
     Removed(PathBuf),
 }
 
+/// The state of the entries of a burger menu drawn by the application: all can be chosen.
+struct Always;
+
+impl CommandState for Always {
+    fn checked(&self, _id: &str) -> Option<bool> {
+        None
+    }
+
+    fn enabled(&self, _id: &str) -> bool {
+        true
+    }
+}
+
 pub struct Context<'a> {
     pub(crate) queue: &'a mut CommandQueue,
     pub(crate) message: &'a mut Option<String>,
@@ -53,6 +67,8 @@ pub struct Context<'a> {
     pub(crate) requests: &'a mut Vec<Request>,
     pub(crate) folder: Option<&'a Path>,
     pub(crate) keymap: &'static Keymap,
+    pub(crate) registry: &'a Registry,
+    pub(crate) burger: &'a [BurgerEntry],
 }
 
 impl Context<'_> {
@@ -68,6 +84,22 @@ impl Context<'_> {
             .bindings_for(command)
             .next()
             .map(|binding| binding.keys().text())
+    }
+
+    /// Draws the button of the burger menu; for an application that places it itself
+    /// ([`crate::Application::places_burger_menu`]). Its entries can always be chosen.
+    pub fn burger_menu(&mut self, ui: &mut eframe::egui::Ui) {
+        let keymap = self.keymap;
+        let shortcut = |id: &str| keymap.bindings_for(id).next().map(|b| b.keys().text());
+        let mut commands = Commands {
+            registry: self.registry,
+            state: &Always,
+            shortcut: &shortcut,
+            queue: &mut *self.queue,
+            dynamic: &|_| Vec::new(),
+            current: &|_| None,
+        };
+        kit_shell::burger_menu(ui, &mut commands, self.burger);
     }
 
     /// Shows a message at the left of the status bar.

@@ -92,6 +92,7 @@ fn core_title(key: &str) -> &str {
         "keybindings.layout" => "Keyboard layout",
         "window.titleBarStyle" => "Title bar",
         "window.menuBar" => "Show menu bar",
+        "window.burgerMenu" => "Show burger menu",
         "window.statusBar" => "Show status bar",
         "window.activityBarPosition" => "Activity bar side",
         "window.navigation" => "Navigation style",
@@ -200,6 +201,12 @@ fn core_schema() -> &'static [SettingDef] {
                 Kind::Bool,
                 json!(true),
                 "Show the menu bar at startup.",
+            ),
+            d(
+                "window.burgerMenu",
+                Kind::Bool,
+                json!(false),
+                "Show the burger menu, alone or beside the menu bar.",
             ),
             d(
                 "window.statusBar",

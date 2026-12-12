@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::Navigation;
 use eframe::egui;
 use kit_i18n::{language, lookup, t, tf};
 use kit_settings::{Kind, SettingDef, resolve_value, schema};
@@ -323,6 +324,8 @@ impl<A: Application> KitApp<A> {
                 requests: &mut self.requests,
                 folder: self.folder.as_deref(),
                 keymap: self.keymap,
+                registry: &self.registry,
+                burger: &self.burger,
             };
             self.app.settings_apply(&mut cx);
         }
@@ -334,7 +337,11 @@ impl<A: Application> KitApp<A> {
     }
 
     fn settings_content(&mut self, ui: &mut egui::Ui, height: f32, state: &mut SettingsState) {
-        let all = schema();
+        let mut all = schema();
+        if self.app.navigation() == Navigation::BurgerOnly {
+            let bars = ["window.menuBar", "window.burgerMenu", "window.navigation"];
+            all.retain(|d| !bars.contains(&d.key));
+        }
         let pages = self.app.settings_pages();
         let groups = arrange(self.app.settings_groups(), &all, pages);
         let app = &self.app;
@@ -494,6 +501,8 @@ impl<A: Application> KitApp<A> {
                                     requests: &mut self.requests,
                                     folder: self.folder.as_deref(),
                                     keymap: self.keymap,
+                                    registry: &self.registry,
+                                    burger: &self.burger,
                                 };
                                 self.app.settings_page_ui(page, ui, &mut cx);
                             }

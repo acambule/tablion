@@ -101,6 +101,7 @@ pub struct Resolved {
     /// `custom` or `system`.
     pub title_bar_style: String,
     pub menu_bar: bool,
+    pub burger_menu: bool,
     pub status_bar: bool,
     /// `left` or `right`.
     pub activity_bar_position: String,
@@ -137,6 +138,7 @@ pub fn resolve(layers: &[&Layer]) -> Resolved {
         keybindings_layout: text("keybindings.layout", "default"),
         title_bar_style: text("window.titleBarStyle", "custom"),
         menu_bar: flag("window.menuBar"),
+        burger_menu: flag("window.burgerMenu"),
         status_bar: flag("window.statusBar"),
         activity_bar_position: text("window.activityBarPosition", "left"),
         navigation: text("window.navigation", "menu"),

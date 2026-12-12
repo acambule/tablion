@@ -4,6 +4,7 @@
   "task.panicked": "Hintergrundaufgabe abgestürzt: {reason}",
   "task.timed_out": "Eine Hintergrundaufgabe hat nicht rechtzeitig geantwortet und wurde aufgegeben.",
   "task.rejected": "Eine Hintergrundaufgabe wurde nicht gestartet: {reason}",
+  "command.app.about": "Über / Info",
   "command.nav.back": "Zurück",
   "command.nav.forward": "Vorwärts",
   "command.nav.up": "Nach oben",

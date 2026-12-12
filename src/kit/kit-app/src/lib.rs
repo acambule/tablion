@@ -21,7 +21,7 @@ mod unsaved;
 
 pub mod testing;
 
-pub use application::{Application, Catalogs, Identity, PanelSpec, View};
+pub use application::{Application, Catalogs, Identity, Navigation, PanelSpec, View};
 pub use context::{Context, FileChange, file_of, file_tab};
 pub use dialogs::{PushButton, action_bar, dialog_header, modal, push_button, set_dialog_icon};
 pub use frame::{KitApp, Paths};
@@ -38,7 +38,7 @@ pub use kit_i18n::{self, Language, t, tf};
 pub use kit_icons::{context_menu, menu_button_of, menu_item, menu_style, sub_menu};
 pub use kit_layout::{Container, PanelId, PanelKind};
 pub use kit_settings::{Kind, SettingDef, app_id};
-pub use kit_shell::{StatusItem, StatusItems, StatusSide};
+pub use kit_shell::{BURGER, StatusItem, StatusItems, StatusSide};
 
 const EN: &str = include_str!("../catalogs/en.json");
 const DE: &str = include_str!("../catalogs/de.json");

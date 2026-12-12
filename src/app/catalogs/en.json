@@ -4,6 +4,7 @@
   "task.panicked": "Background task crashed: {reason}",
   "task.timed_out": "A background task did not answer in time and was given up.",
   "task.rejected": "A background task was not started: {reason}",
+  "command.app.about": "About / Info",
   "command.nav.back": "Back",
   "command.nav.forward": "Forward",
   "command.nav.up": "Up",

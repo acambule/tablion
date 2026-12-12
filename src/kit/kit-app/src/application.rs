@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use kit_commands::CommandDef;
-use kit_commands::menu::Menu;
+use kit_commands::menu::{Menu, MenuItem};
 use kit_commands::ribbon::Ribbon;
 use kit_layout::{Container, PanelId, PanelKind};
 use kit_settings::SettingDef;
@@ -47,6 +47,16 @@ pub struct PanelSpec {
     pub container: Container,
 }
 
+/// How the window of an application offers its commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Navigation {
+    /// The user chooses: menu bar or ribbon, and the burger menu alone or beside them.
+    #[default]
+    Selectable,
+    /// The burger menu only; menu bar and ribbon are not offered, nor are their settings.
+    BurgerOnly,
+}
+
 /// An application on top of the kit. Everything has a default, so an application only writes
 /// what it really has.
 pub trait Application {
@@ -64,6 +74,28 @@ pub trait Application {
 
     /// Adds menus and menu entries to the default ones.
     fn menus(&self, _menus: &mut Vec<Menu>) {}
+
+    /// How the window offers its commands.
+    fn navigation(&self) -> Navigation {
+        Navigation::Selectable
+    }
+
+    /// The entries of the burger menu. Commands of the application have the icons of
+    /// [`Application::command_icon`].
+    fn burger_menu(&self) -> Vec<MenuItem> {
+        vec![
+            MenuItem::Command("app.settings"),
+            MenuItem::Command("app.about"),
+            MenuItem::Separator,
+            MenuItem::Command("app.quit"),
+        ]
+    }
+
+    /// Whether the application draws the button of the burger menu itself, with
+    /// [`Context::burger_menu`] at a place of its own. The window then has none.
+    fn places_burger_menu(&self) -> bool {
+        false
+    }
 
     /// Adds tabs and groups to the default ribbon.
     fn ribbon(&self, _ribbon: &mut Ribbon) {}
@@ -178,6 +210,15 @@ pub trait Application {
     /// Changes the options of the window before it opens: icon, renderer, event loop. The
     /// kit has set title, size and place already.
     fn configure(&self, _options: &mut eframe::NativeOptions) {}
+
+    /// Whether the application has a bar of its own across the whole window, above the activity
+    /// bar, the side bar and the center ([`Application::top_ui`]).
+    fn has_top_bar(&self) -> bool {
+        false
+    }
+
+    /// Draws that bar; it is as high as what is drawn into it.
+    fn top_ui(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
 
     /// Whether the application draws the whole center area itself ([`Application::center_ui`]),
     /// with its own tabs, instead of the dock. Sidebars and the bottom area stay as they are.

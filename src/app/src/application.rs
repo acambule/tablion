@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use kit_app::menu::{Menu, MenuItem};
 use kit_app::{
-    Application, Catalogs, CommandDef, Context, StatusItem, StatusItems, StatusSide, View, eframe,
-    egui, t, tf,
+    Application, Catalogs, CommandDef, Context, Navigation, StatusItem, StatusItems, StatusSide,
+    View, eframe, egui, t, tf,
 };
 use kit_clipboard::{Clipboard, FileList, Mode};
 use kit_fileops::FsError;
@@ -1551,6 +1551,16 @@ impl Application for Tablion {
         crate::settings::definitions()
     }
 
+    /// One short menu at the left of the groups, as the old version had it; no menu bar.
+    fn navigation(&self) -> Navigation {
+        Navigation::BurgerOnly
+    }
+
+    fn places_burger_menu(&self) -> bool {
+        true
+    }
+
+    // Not shown while the burger menu is the only one.
     fn menus(&self, menus: &mut Vec<Menu>) {
         if let Some(view) = menus.iter_mut().find(|m| m.id == "view") {
             view.items.extend([
@@ -1690,6 +1700,16 @@ impl Application for Tablion {
 
     fn owns_center(&self) -> bool {
         true
+    }
+
+    /// The burger menu and the groups lie above the side bar, as in the old version.
+    fn has_top_bar(&self) -> bool {
+        true
+    }
+
+    fn top_ui(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
+        self.desk(&ui.ctx().clone())
+            .show_bar(ui, &mut |ui| cx.burger_menu(ui));
     }
 
     fn center_ui(&mut self, ui: &mut egui::Ui, cx: &mut Context<'_>) {
