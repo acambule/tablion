@@ -90,7 +90,7 @@ impl TitleBar<'_> {
         let colors = self.colors(ui);
         let frame = egui::Frame::new().fill(colors.background);
         egui::Panel::top("kit_title_bar")
-            .exact_size(HEIGHT)
+            .exact_size((ui.text_style_height(&egui::TextStyle::Body) + 12.0).max(HEIGHT))
             .frame(frame)
             .show(ui, |ui| self.show(ui, cmds))
             .inner

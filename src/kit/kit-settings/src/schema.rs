@@ -82,6 +82,13 @@ fn quoted(options: &[&str]) -> String {
 fn core_title(key: &str) -> &str {
     match key {
         "workbench.colorTheme" => "Color theme",
+        "workbench.systemFont" => "Use the system font",
+        "workbench.fontFamily" => "Font",
+        "workbench.monospaceFontFamily" => "Fixed width font",
+        "workbench.fontSize" => "Font size of the interface",
+        "workbench.smallFontSize" => "Font size of small text",
+        "workbench.headingFontSize" => "Font size of headings",
+        "workbench.monospaceFontSize" => "Font size of fixed width text",
         "keybindings.layout" => "Keyboard layout",
         "window.titleBarStyle" => "Title bar",
         "window.menuBar" => "Show menu bar",
@@ -121,6 +128,60 @@ fn core_schema() -> &'static [SettingDef] {
                 Kind::Text,
                 json!("Default Dark"),
                 "Name of the color theme (display name or file name without extension from the themes folder).",
+            ),
+            d(
+                "workbench.systemFont",
+                Kind::Bool,
+                json!(true),
+                "Take fonts and font sizes from the desktop. The font settings below apply only when this is off.",
+            ),
+            d(
+                "workbench.fontFamily",
+                Kind::Path,
+                json!(""),
+                "Font family of the interface. Empty: the one of the desktop.",
+            ),
+            d(
+                "workbench.monospaceFontFamily",
+                Kind::Path,
+                json!(""),
+                "Font family of fixed width text. Empty: the one of the desktop.",
+            ),
+            d(
+                "workbench.fontSize",
+                Kind::Float {
+                    min: 10.0,
+                    max: 28.0,
+                },
+                json!(13.5),
+                "Font size of the interface (menus, lists, tabs, dialogs) in points. The spacing follows it.",
+            ),
+            d(
+                "workbench.smallFontSize",
+                Kind::Float {
+                    min: 8.0,
+                    max: 24.0,
+                },
+                json!(11.0),
+                "Font size of small text (hints, additional details) in points.",
+            ),
+            d(
+                "workbench.headingFontSize",
+                Kind::Float {
+                    min: 12.0,
+                    max: 40.0,
+                },
+                json!(16.0),
+                "Font size of headings in points.",
+            ),
+            d(
+                "workbench.monospaceFontSize",
+                Kind::Float {
+                    min: 8.0,
+                    max: 28.0,
+                },
+                json!(13.5),
+                "Font size of fixed width text in points.",
             ),
             d(
                 "keybindings.layout",

@@ -16,7 +16,7 @@ use crate::chrome;
 use crate::rename::{self, Ended, Renaming};
 use crate::selection::{Mods, Selection, TypeAhead};
 use crate::table::{DIMMED, MAX_ZOOM, MIN_ZOOM, TableEvent, mods_of, open_event};
-use crate::view::{mark, paint_icon_scaled, tone_color};
+use crate::view::{body_size, mark, paint_icon_scaled, tone_color};
 
 const GRID_ID: &str = "kit_fileview_grid";
 /// Room kept free for the scroll bar.
@@ -501,9 +501,7 @@ impl GridState {
                             pos2(rect.max.x - 4.0, rect.max.y - 2.0),
                         ),
                     };
-                    let font = FontId::proportional(
-                        ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z,
-                    );
+                    let font = FontId::proportional(body_size(ui) * z);
                     let own = state.path.clone();
                     let taken = |name: &str| {
                         rows.iter().any(|r| {
@@ -618,7 +616,7 @@ impl GridState {
         } else {
             tint
         };
-        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z);
+        let font = FontId::proportional(body_size(ui) * z);
         match self.mode {
             GridMode::Icons => {
                 let size = 3.0 * z;

@@ -14,9 +14,14 @@ use tablion_core::{Entry, Group, Kind, Places, PlacesStore, Target, UserDirs, fo
 /// How long a change waits for further changes before it is written.
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 
+/// The smallest height of a row; with larger fonts the rows grow.
 const ROW: f32 = 24.0;
 const ICON: f32 = 16.0;
 const INDENT: f32 = 14.0;
+
+fn row_height(ui: &Ui) -> f32 {
+    (ui.text_style_height(&egui::TextStyle::Body) + 6.0).max(ROW)
+}
 
 /// The icons a user can choose for an entry.
 const CHOICES: &[&str] = &[
@@ -279,8 +284,10 @@ impl Sidebar {
                         // folders as new favorites; over an entry a folder goes into it.
                         favorites_zones.push(header);
                         if dragging_files {
-                            favorites_zones
-                                .push(ui.allocate_space(vec2(ui.available_width(), ROW)).1);
+                            favorites_zones.push(
+                                ui.allocate_space(vec2(ui.available_width(), row_height(ui)))
+                                    .1,
+                            );
                         }
                     }
                     ui.add_space(6.0);
@@ -313,7 +320,7 @@ impl Sidebar {
         actions: &mut Vec<Action>,
     ) -> Rect {
         let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), row_height(ui)), Sense::click());
         let visuals = ui.visuals();
         let color = visuals.weak_text_color();
         let chevron = if group.expanded {
@@ -414,8 +421,10 @@ impl Sidebar {
         let target = entry.target.clone();
         let path = target.as_ref().and_then(|t| self.path_of(t));
         let volume = target.as_ref().and_then(|t| self.volume_of(t)).cloned();
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(ui.available_width(), row_height(ui)),
+            Sense::click_and_drag(),
+        );
         let here = path.as_deref().zip(current).is_some_and(|(p, c)| p == c);
         let is_trash = target == Some(Target::Trash);
 

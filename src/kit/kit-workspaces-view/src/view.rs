@@ -11,6 +11,11 @@ use crate::layout::{pane_rects, plan_tabs};
 
 pub const GROUP_BAR_HEIGHT: f32 = 30.0;
 pub const TAB_BAR_HEIGHT: f32 = 30.0;
+/// A bar with tabs is at least `smallest` high and grows with the font.
+fn bar_height(ui: &Ui, smallest: f32) -> f32 {
+    (ui.text_style_height(&egui::TextStyle::Body) + 12.0).max(smallest)
+}
+
 const PAD: f32 = 10.0;
 const CLOSE: f32 = 16.0;
 const BUTTON: f32 = 22.0;
@@ -140,7 +145,10 @@ impl WorkspacesView {
         ui.painter().rect_filled(area, 0.0, colors.body);
         let mut top = area.min.y;
         if ws.groups().len() > 1 {
-            let bar = Rect::from_min_size(area.min, vec2(area.width(), GROUP_BAR_HEIGHT));
+            let bar = Rect::from_min_size(
+                area.min,
+                vec2(area.width(), bar_height(ui, GROUP_BAR_HEIGHT)),
+            );
             self.group_bar(ui, ws, host, colors, bar, &mut events);
             top = bar.max.y;
         }
@@ -306,7 +314,10 @@ impl WorkspacesView {
         let focused = group.active == slot;
         let bar = Rect::from_min_size(
             rect.min,
-            vec2(rect.width(), TAB_BAR_HEIGHT.min(rect.height())),
+            vec2(
+                rect.width(),
+                bar_height(ui, TAB_BAR_HEIGHT).min(rect.height()),
+            ),
         );
         let body = Rect::from_min_max(pos2(rect.min.x, bar.max.y), rect.max);
         let painter = ui.painter_at(bar);

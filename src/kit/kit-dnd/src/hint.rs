@@ -1,4 +1,4 @@
-use kit_app::egui::{self, Color32, Context, CursorIcon, FontId, Id, LayerId, Order, vec2};
+use kit_app::egui::{self, Color32, Context, CursorIcon, Id, LayerId, Order, TextStyle, vec2};
 use kit_app::{t, tf};
 
 use crate::{Action, Offer, Payload};
@@ -87,7 +87,7 @@ fn draw(
     let visuals = ctx.global_style().visuals.clone();
     let strong = painter.layout_no_wrap(
         what,
-        FontId::proportional(13.0),
+        TextStyle::Body.resolve(&ctx.global_style()),
         visuals.strong_text_color(),
     );
     let weak = (!line.is_empty()).then(|| {
@@ -96,7 +96,7 @@ fn draw(
         } else {
             Color32::from_rgb(0xd9, 0x53, 0x4f)
         };
-        painter.layout_no_wrap(line, FontId::proportional(12.0), color)
+        painter.layout_no_wrap(line, TextStyle::Small.resolve(&ctx.global_style()), color)
     });
     let width = strong
         .size()

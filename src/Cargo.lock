@@ -1715,7 +1715,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kit-app"
-version = "0.6.0"
+version = "0.7.1"
 dependencies = [
  "eframe",
  "kit-commands",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "kit-dnd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kit-app",
 ]
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "kit-fileview"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "kit-app",
  "kit-dnd",
@@ -1854,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "kit-settings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kit-jsonc",
  "serde_json",
@@ -1862,7 +1862,7 @@ dependencies = [
 
 [[package]]
 name = "kit-shell"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "egui",
  "kit-commands",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "kit-workspaces-view"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "kit-app",
  "kit-dnd",

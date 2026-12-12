@@ -19,8 +19,8 @@ pub use drop::{EDGE_ZONE, Geometry, GroupGeo, Hit, Zone, drop_target};
 pub use group::{TAB_BAR_HEIGHT, split_rects};
 
 use egui::{
-    Align2, Color32, FontId, Frame, Id, LayerId, Order, Panel, Rect, Stroke, StrokeKind, Ui, Vec2,
-    Visuals, pos2, vec2,
+    Align2, Color32, Frame, Id, LayerId, Order, Panel, Rect, Stroke, StrokeKind, Ui, Vec2, Visuals,
+    pos2, vec2,
 };
 use kit_layout::{Container, DockLayout, GroupId, PanelId, PanelKind};
 
@@ -348,7 +348,7 @@ impl DockUi {
         }
         let galley = painter.layout_no_wrap(
             host.title(&panel),
-            FontId::proportional(13.0),
+            egui::TextStyle::Body.resolve(&ctx.global_style()),
             colors.text_active,
         );
         let at = pos + vec2(12.0, 12.0);

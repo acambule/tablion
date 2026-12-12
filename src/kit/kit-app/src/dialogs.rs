@@ -5,11 +5,22 @@ use kit_i18n::{language, lookup, t, tf};
 use kit_settings::{Kind, SettingDef, resolve_value, schema};
 use serde_json::Value;
 
+use crate::fonts;
 use crate::frame::KitApp;
 use crate::unsaved::Question;
 use crate::{Application, Context};
 
 const SIZE: egui::Vec2 = egui::vec2(760.0, 460.0);
+
+/// The settings the font of the desktop overrides.
+const SYSTEM_FONT_SETTINGS: [&str; 6] = [
+    "workbench.fontFamily",
+    "workbench.monospaceFontFamily",
+    "workbench.fontSize",
+    "workbench.smallFontSize",
+    "workbench.headingFontSize",
+    "workbench.monospaceFontSize",
+];
 
 #[derive(Debug)]
 pub(crate) enum Dialog {
@@ -164,10 +175,43 @@ impl<A: Application> KitApp<A> {
         changes: &mut Vec<(&'static str, Value)>,
     ) {
         let key = def.key;
-        let value = resolve_value(&[&self.user], key);
+        let mut value = resolve_value(&[&self.user], key);
+        // With the font of the desktop the other font settings show what it uses and are locked.
+        let locked = SYSTEM_FONT_SETTINGS.contains(&key)
+            && resolve_value(&[&self.user], "workbench.systemFont")
+                .as_bool()
+                .unwrap_or(true);
+        if locked {
+            let sizes = fonts::choose(&self.user, &self.fonts.system()).sizes;
+            value = match key {
+                "workbench.fontSize" => sizes.body.into(),
+                "workbench.smallFontSize" => sizes.small.into(),
+                "workbench.headingFontSize" => sizes.heading.into(),
+                "workbench.monospaceFontSize" => sizes.monospace.into(),
+                _ => "".into(),
+            };
+        }
         ui.label(egui::RichText::new(text_or(&format!("setting.{key}"), def.title)).strong());
         let description = text_or(&format!("setting.{key}.description"), def.description);
         ui.add(egui::Label::new(egui::RichText::new(description).weak()).wrap());
+        ui.add_enabled_ui(!locked, |ui| {
+            self.setting_control(ui, def, value, drafts, changes);
+        });
+    }
+
+    fn setting_control(
+        &self,
+        ui: &mut egui::Ui,
+        def: &'static SettingDef,
+        value: Value,
+        drafts: &mut std::collections::HashMap<&'static str, String>,
+        changes: &mut Vec<(&'static str, Value)>,
+    ) {
+        let key = def.key;
+        if let "workbench.fontFamily" | "workbench.monospaceFontFamily" = key {
+            self.font_picker(ui, key, value.as_str().unwrap_or_default(), changes);
+            return;
+        }
         // The color theme is free text in the file, but the themes that exist are known.
         let options: Option<Vec<&str>> = match &def.kind {
             _ if key == "workbench.colorTheme" => Some(self.themes.names()),
@@ -207,10 +251,15 @@ impl<A: Application> KitApp<A> {
             Kind::Float { min, max } => {
                 let mut n = value.as_f64().unwrap_or(*min);
                 if ui
-                    .add(egui::DragValue::new(&mut n).range(*min..=*max))
+                    .add(
+                        egui::DragValue::new(&mut n)
+                            .range(*min..=*max)
+                            .speed(0.1)
+                            .max_decimals(1),
+                    )
                     .changed()
                 {
-                    changes.push((key, n.into()));
+                    changes.push((key, ((n * 10.0).round() / 10.0).into()));
                 }
             }
             Kind::Text | Kind::Path | Kind::Choice(_) => {
@@ -222,6 +271,45 @@ impl<A: Application> KitApp<A> {
                 }
             }
         }
+    }
+
+    /// The list of installed fonts; the first entry is the one of the desktop (stored as "").
+    fn font_picker(
+        &self,
+        ui: &mut egui::Ui,
+        key: &'static str,
+        current: &str,
+        changes: &mut Vec<(&'static str, Value)>,
+    ) {
+        let monospace = key == "workbench.monospaceFontFamily";
+        let system = self.fonts.system();
+        let desktop = if monospace {
+            system.mono_family
+        } else {
+            system.family
+        };
+        let desktop = desktop.map_or_else(
+            || t("settings.font.default").to_owned(),
+            |name| tf("settings.font.system", &[("name", &name)]),
+        );
+        let selected = if current.is_empty() {
+            desktop.as_str()
+        } else {
+            current
+        };
+        egui::ComboBox::from_id_salt(key)
+            .width(320.0)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(current.is_empty(), &desktop).clicked() {
+                    changes.push((key, "".into()));
+                }
+                for family in self.fonts.installed(monospace) {
+                    if ui.selectable_label(family == current, &family).clicked() {
+                        changes.push((key, family.into()));
+                    }
+                }
+            });
     }
 
     fn shortcuts_body(&self, ui: &mut egui::Ui, height: f32) {

@@ -26,6 +26,8 @@
   "status.not_a_sequence": "{first} {second} is not a shortcut",
   "status.setting_invalid": "Invalid value for {key}",
   "common.enabled": "Enabled",
+  "settings.font.system": "System ({name})",
+  "settings.font.default": "Default",
 
   "settings.category.Window": "Window",
   "settings.category.Appearance": "Appearance",

@@ -179,7 +179,7 @@ impl StatusBar<'_> {
     pub fn show_panel(&self, ui: &mut Ui) -> StatusOutput {
         let frame = Frame::new().fill(self.colors.background);
         Panel::bottom("kit_status_bar")
-            .exact_size(HEIGHT)
+            .exact_size((ui.text_style_height(&TextStyle::Body) + 8.0).max(HEIGHT))
             .frame(frame)
             .show(ui, |ui| self.show(ui))
             .inner

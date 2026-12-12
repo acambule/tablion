@@ -19,6 +19,7 @@ use kit_shell::{
 
 use crate::context::{Context, DOCUMENT, Request, file_of, file_tab};
 use crate::dialogs::Dialog;
+use crate::fonts::Fonts;
 use crate::session::{AUTOSAVE_INTERVAL_DURATION, sanitize_geometry};
 use crate::settings::{load_user, write_setting};
 use crate::themes::{
@@ -179,6 +180,7 @@ pub struct KitApp<A: Application> {
     /// The last message, shown at the left of the status bar.
     pub(crate) message: Option<String>,
     pub(crate) themes: Themes,
+    pub(crate) fonts: Fonts,
     icons: kit_icons::IconManager,
     keys: KeyDispatcher,
     /// Text and tooltip of the status item for an open key sequence.
@@ -304,6 +306,7 @@ impl<A: Application> KitApp<A> {
             dock: DockUi::default(),
             message: None,
             themes,
+            fonts: Fonts::default(),
             icons: kit_icons::IconManager::new(),
             keys: KeyDispatcher::default(),
             pending_hint: None,
@@ -967,6 +970,7 @@ impl<A: Application> KitApp<A> {
         // An idle window draws nothing; this wakes it up now and then to look for changes to save.
         ctx.request_repaint_after(AUTOSAVE_INTERVAL_DURATION);
         self.themes.apply(&ctx);
+        self.fonts.sync(&ctx, &self.user);
         let palette = *self.themes.palette();
         let custom = self.custom_title_bar();
         let title = self.identity.name;

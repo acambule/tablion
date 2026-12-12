@@ -1,15 +1,17 @@
 //! The ribbon: tabs with groups of buttons below the title bar. Like the menu it draws commands and
 //! does not run them; a click puts the command id into the queue.
 
-use egui::{Align2, Color32, FontId, Frame, Id, Rect, Sense, Stroke, TextureId, Ui, pos2, vec2};
+use egui::{
+    Align2, Color32, FontId, Frame, Id, Rect, Sense, Stroke, TextStyle, TextureId, Ui, pos2, vec2,
+};
 use kit_commands::ribbon::{Column, Group, Ribbon, Tab};
 use kit_i18n::language;
 
 use crate::menubar::Commands;
 
+/// The smallest heights; with larger fonts the ribbon grows.
 const TAB_HEIGHT: f32 = 26.0;
 const SMALL_HEIGHT: f32 = 24.0;
-const BODY_HEIGHT: f32 = SMALL_HEIGHT * 3.0 + 4.0;
 const GROUP_TITLE_HEIGHT: f32 = 18.0;
 const GROUP_PADDING: f32 = 6.0;
 const BIG_ICON: f32 = 24.0;
@@ -17,6 +19,36 @@ const SMALL_ICON: f32 = 16.0;
 const SHADOW_HEIGHT: f32 = 12.0;
 /// Free space between the ribbon and the panels below it.
 const GAP: f32 = 6.0;
+
+/// The heights that follow the font sizes.
+#[derive(Clone, Copy)]
+struct Heights {
+    tab: f32,
+    /// One button of a stack of three.
+    small: f32,
+    group_title: f32,
+}
+
+impl Heights {
+    fn of(ui: &Ui) -> Self {
+        let body = ui.text_style_height(&TextStyle::Body);
+        let small = ui.text_style_height(&TextStyle::Small);
+        Self {
+            tab: (body + 8.0).max(TAB_HEIGHT),
+            small: (body + 6.0).max(SMALL_HEIGHT),
+            group_title: (small + 5.0).max(GROUP_TITLE_HEIGHT),
+        }
+    }
+
+    /// The buttons of a group.
+    fn body(self) -> f32 {
+        self.small * 3.0 + 4.0
+    }
+}
+
+fn body_font(ui: &Ui) -> FontId {
+    TextStyle::Body.resolve(ui.style())
+}
 
 /// What the user changed at the ribbon.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,11 +162,12 @@ impl RibbonBar<'_> {
                 let selected = tab.id == state.active_tab && !state.minimized;
                 let galley = ui.painter().layout_no_wrap(
                     tab.title_in(language),
-                    FontId::proportional(13.0),
+                    body_font(ui),
                     self.colors.text,
                 );
-                let (rect, response) = ui
-                    .allocate_exact_size(vec2(galley.size().x + 24.0, TAB_HEIGHT), Sense::click());
+                let height = Heights::of(ui).tab;
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(galley.size().x + 24.0, height), Sense::click());
                 if selected {
                     ui.painter().rect_filled(rect, 0.0, self.colors.body);
                     ui.painter().hline(
@@ -210,9 +243,12 @@ impl RibbonBar<'_> {
         let colors = self.colors;
         let columns = group.columns();
         let title = tab.group_title_in(group, language());
-        let title_galley =
-            ui.painter()
-                .layout_no_wrap(title, FontId::proportional(11.0), colors.text_weak);
+        let title_galley = ui.painter().layout_no_wrap(
+            title,
+            TextStyle::Small.resolve(ui.style()),
+            colors.text_weak,
+        );
+        let heights = Heights::of(ui);
 
         let widths: Vec<f32> = columns
             .iter()
@@ -228,7 +264,7 @@ impl RibbonBar<'_> {
         let content = widths.iter().sum::<f32>() + GROUP_PADDING * 2.0;
         let width = content.max(title_galley.size().x + GROUP_PADDING * 2.0);
         let (rect, _) = ui.allocate_exact_size(
-            vec2(width, BODY_HEIGHT + GROUP_TITLE_HEIGHT),
+            vec2(width, heights.body() + heights.group_title),
             Sense::hover(),
         );
 
@@ -237,14 +273,14 @@ impl RibbonBar<'_> {
         for (column, w) in columns.iter().zip(&widths) {
             match column {
                 Column::Big(id) => {
-                    let r = Rect::from_min_size(pos2(x, top), vec2(*w, BODY_HEIGHT));
+                    let r = Rect::from_min_size(pos2(x, top), vec2(*w, heights.body()));
                     self.button(ui, cmds, icons, tab, group, id, r, true);
                 }
                 Column::Stack(ids) => {
                     for (i, id) in ids.iter().enumerate() {
                         let r = Rect::from_min_size(
-                            pos2(x, top + i as f32 * SMALL_HEIGHT),
-                            vec2(*w, SMALL_HEIGHT),
+                            pos2(x, top + i as f32 * heights.small),
+                            vec2(*w, heights.small),
                         );
                         self.button(ui, cmds, icons, tab, group, id, r, false);
                     }
@@ -252,7 +288,7 @@ impl RibbonBar<'_> {
                 Column::Separator => {
                     ui.painter().vline(
                         x + w / 2.0,
-                        (top + 4.0)..=(top + BODY_HEIGHT - 4.0),
+                        (top + 4.0)..=(top + heights.body() - 4.0),
                         Stroke::new(1.0, colors.border),
                     );
                 }
@@ -261,7 +297,7 @@ impl RibbonBar<'_> {
         }
         let title_pos = pos2(
             rect.center().x - title_galley.size().x / 2.0,
-            rect.max.y - GROUP_TITLE_HEIGHT + 2.0,
+            rect.max.y - heights.group_title + 2.0,
         );
         ui.painter()
             .galley(title_pos, title_galley, colors.text_weak);
@@ -328,7 +364,7 @@ impl RibbonBar<'_> {
                 pos2(rect.center().x, rect.max.y - 14.0),
                 Align2::CENTER_CENTER,
                 &label,
-                FontId::proportional(12.0),
+                body_font(ui),
                 color,
             );
         } else {
@@ -345,7 +381,7 @@ impl RibbonBar<'_> {
                 pos2(x, rect.center().y),
                 Align2::LEFT_CENTER,
                 &label,
-                FontId::proportional(12.0),
+                body_font(ui),
                 color,
             );
         }
@@ -404,7 +440,7 @@ impl RibbonBar<'_> {
             pos2(x, rect.center().y),
             Align2::LEFT_CENTER,
             dropdown_face(cmds, id),
-            FontId::proportional(12.0),
+            body_font(ui),
             colors.text,
         );
         // The arrow at the right edge.
@@ -451,7 +487,7 @@ fn paint_icon(ui: &Ui, texture: TextureId, rect: Rect, color: Color32) {
 
 fn text_width(ui: &Ui, text: &str) -> f32 {
     ui.painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(12.0), Color32::WHITE)
+        .layout_no_wrap(text.to_owned(), body_font(ui), Color32::WHITE)
         .size()
         .x
 }

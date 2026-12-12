@@ -149,7 +149,12 @@ fn group(ui: &mut Ui, cx: &mut Cx<'_>, container: Container, g: &TabGroup, rect:
     let colors = cx.colors;
     let bar = Rect::from_min_size(
         rect.min,
-        vec2(rect.width(), TAB_BAR_HEIGHT.min(rect.height())),
+        vec2(
+            rect.width(),
+            (ui.text_style_height(&TextStyle::Body) + 12.0)
+                .max(TAB_BAR_HEIGHT)
+                .min(rect.height()),
+        ),
     );
     let body = Rect::from_min_max(pos2(rect.min.x, bar.max.y), rect.max);
     ui.painter().rect_filled(bar, 0.0, colors.tab_bar);

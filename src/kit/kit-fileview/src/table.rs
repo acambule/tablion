@@ -17,7 +17,7 @@ use crate::chrome;
 use crate::format::{date_text, deleted_text, kind_text, size_text};
 use crate::rename::{self, Ended, Renaming};
 use crate::selection::{Mods, Selection, TypeAhead};
-use crate::view::{CHEVRON, ICON, INDENT, PAD, mark, paint_icon_scaled, tone_color};
+use crate::view::{CHEVRON, ICON, INDENT, PAD, body_size, mark, paint_icon_scaled, tone_color};
 
 /// The columns, in the order they are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -392,7 +392,7 @@ impl TableState {
         if chrome::banner(ui, tree) {
             events.push(TableEvent::Retry);
         }
-        let header_height = (ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(24.0);
+        let header_height = (ui.text_style_height(&egui::TextStyle::Body) + 6.0).max(24.0);
         let widths = self.widths(ui.available_width());
         self.header(ui, tree, header_height, &widths, &mut events);
         // Ctrl and the wheel zoom the list, when the pointer is over it.
@@ -520,9 +520,7 @@ impl TableState {
                             rect.max.y - 1.0,
                         ),
                     );
-                    let font = FontId::proportional(
-                        ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z,
-                    );
+                    let font = FontId::proportional(body_size(ui) * z);
                     let own = state.path.clone();
                     let taken = |name: &str| {
                         rows.iter().any(|r| {
@@ -637,7 +635,7 @@ impl TableState {
             let right = *column == Column::Size;
             let galley = ui.painter().layout_no_wrap(
                 t(column.title()).to_owned(),
-                FontId::proportional(13.0),
+                FontId::proportional(body_size(ui)),
                 visuals.strong_text_color(),
             );
             let text_x = if right {
@@ -766,7 +764,7 @@ impl TableState {
             color
         };
         let z = self.zoom;
-        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z);
+        let font = FontId::proportional(body_size(ui) * z);
         let cy = rect.center().y;
         let mut x = rect.min.x;
         for (column, width) in widths {
@@ -1069,7 +1067,7 @@ impl TableState {
         };
         let z = g.zoom;
         let left = g.view.min.x + PAD + row.depth as f32 * INDENT * z;
-        let font = FontId::proportional(ui.text_style_height(&egui::TextStyle::Body).max(13.0) * z);
+        let font = FontId::proportional(body_size(ui) * z);
         let text = ui
             .painter()
             .layout_no_wrap(mark(row), font, Color32::WHITE)

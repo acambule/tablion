@@ -257,7 +257,7 @@ impl ActivityBar<'_> {
                         .unwrap_or('?')
                         .to_uppercase()
                         .to_string(),
-                    egui::FontId::proportional(16.0),
+                    egui::TextStyle::Heading.resolve(ui.style()),
                     color,
                 );
             }

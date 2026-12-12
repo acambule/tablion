@@ -232,6 +232,12 @@ Stand (11.12.2026), Phase 7, Schritt 7 (RPM mit Lizenztexten) – Phase 7 damit 
 
 **→ Version 1.0 (Parität lokal)**
 
+### Phase 8 – Aufräumarbeiten und Verbesserungen (Look & Feel näher am Legacy)
+
+Die Schritte werden einzeln besprochen: 1. Schriftgrößen, 2. Über/Info/Credits (Lizenzen), 3. Einstellungen, 4. Tab-Kontextmenü, 5. Gruppen-Kontextmenü, 6. Kontextmenü bei Mehrfachauswahl, 7. Ordner-Kontextmenü, 8. Kontextmenü für Archive, 9. Tablion-Suche, 10. Menü.
+
+**Stand (12.12.2026), Schritt 1 (Schriften):** Unter Einstellungen → Darstellung gibt es „Systemschrift verwenden“ (Vorgabe: an). Damit kommen Schriftarten und Größen aus den KDE-Einstellungen (`kdeglobals`: `font`, `fixed`, `smallestReadableFont`; Überschriften = normale Größe × 1,2); die übrigen Schriftfelder zeigen diese Werte und sind gesperrt. Ohne Haken sind Schriftart, Schriftart fester Breite und die vier Größen (Oberfläche 13,5, klein 11, Überschriften 16, feste Breite 13,5) frei wählbar. Es wird keine Schrift mitgeliefert; geladen wird nur, was installiert ist. Die festen Größen in Ribbon, Dock, Zieh-Hinweis und Dateiansicht sind durch die Textstile ersetzt, Leisten und Zeilen wachsen mit der Schrift, die Dateiliste nimmt nicht mehr die Zeilenhöhe als Schriftgröße. Der Zoom (50–300 %) gilt weiter nur für die Dateiansicht. Kit: `kit-settings` 0.3, `kit-app` 0.7.1, `kit-shell` 0.4, `kit-fileview` 0.14.1, `kit-dnd` 0.1.1, `kit-workspaces-view` 0.3.1. **Nicht geprüft (nur im echten Fenster):** das Aussehen, sehr große Schriften in Leisten und Dialogen. Änderungen an den KDE-Schriften wirken nach einem Neustart.
+
 ### Nicht im Umfang: Remote
 
 OneDrive, Remote-Clouds, Dateizuordnungen für Remote-Dateien und die Office-Web-Bearbeitung werden vorerst weder gebaut noch vorbereitet. `Location` bleibt ein Enum, damit sich der Bereich später ergänzen lässt. Eingebundene Netzlaufwerke (NFS, SMB, FUSE) sind normale lokale Pfade und bleiben unterstützt.

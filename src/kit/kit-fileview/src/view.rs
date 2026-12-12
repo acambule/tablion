@@ -15,6 +15,11 @@ pub(crate) const INDENT: f32 = 14.0;
 pub(crate) const ICON: f32 = 16.0;
 pub(crate) const CHEVRON: f32 = 16.0;
 pub(crate) const PAD: f32 = 8.0;
+
+/// The size of the body font (not the height of its line).
+pub(crate) fn body_size(ui: &Ui) -> f32 {
+    egui::TextStyle::Body.resolve(ui.style()).size
+}
 const TREE_ID: &str = "kit_fileview_tree";
 
 /// What the user asked for.
@@ -265,7 +270,7 @@ impl ViewState {
         icons: &mut IconManager,
         wishes: &mut Vec<Wish>,
     ) {
-        let row_height = (ui.text_style_height(&egui::TextStyle::Body) + 8.0).max(24.0);
+        let row_height = (ui.text_style_height(&egui::TextStyle::Body) + 6.0).max(24.0);
         let area = ui.available_rect_before_wrap();
         let id = egui::Id::new(TREE_ID);
         // The whole area can have the focus; the arrow keys then stay with the tree.
@@ -418,9 +423,7 @@ impl ViewState {
                         pos2(text_x, cy),
                         Align2::LEFT_CENTER,
                         mark(row),
-                        FontId::proportional(
-                            ui.text_style_height(&egui::TextStyle::Body).max(13.0),
-                        ),
+                        FontId::proportional(body_size(ui)),
                         color,
                     );
                 // Dragging: entries can be dropped into a folder.
@@ -454,7 +457,7 @@ impl ViewState {
         if let Some(error) = self.edit.as_ref().and_then(|e| e.error.as_deref()) {
             let text = ui.painter().layout(
                 error.to_owned(),
-                FontId::proportional(ui.text_style_height(&egui::TextStyle::Body)),
+                FontId::proportional(body_size(ui)),
                 ui.visuals().error_fg_color,
                 (area.width() - 2.0 * PAD).max(40.0),
             );

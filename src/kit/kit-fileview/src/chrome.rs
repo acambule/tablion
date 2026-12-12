@@ -1,7 +1,7 @@
 //! What the table and the tiles have in common beyond the entries: the tip of an entry, the
 //! state of a folder that is being read or cannot be read, the hover colour.
 
-use kit_app::egui::{self, Align2, Color32, FontId, Rect, Ui, vec2};
+use kit_app::egui::{self, Align2, Color32, Rect, Ui, vec2};
 use kit_app::{t, tf};
 use kit_fs::{FolderTree, LoadError, Row, Status};
 
@@ -72,7 +72,7 @@ pub(crate) fn empty_state(ui: &mut Ui, view: Rect, tree: &FolderTree) {
             top + vec2(0.0, 18.0),
             Align2::CENTER_TOP,
             t("table.loading"),
-            FontId::proportional(14.0),
+            egui::TextStyle::Body.resolve(ui.style()),
             ui.visuals().weak_text_color(),
         );
         return;
@@ -87,7 +87,7 @@ pub(crate) fn empty_state(ui: &mut Ui, view: Rect, tree: &FolderTree) {
         top,
         Align2::CENTER_TOP,
         t(key),
-        FontId::proportional(14.0),
+        egui::TextStyle::Body.resolve(ui.style()),
         ui.visuals().weak_text_color(),
     );
 }
