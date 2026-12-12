@@ -11,6 +11,92 @@ use crate::unsaved::Question;
 use crate::{Application, Context};
 
 const SIZE: egui::Vec2 = egui::vec2(760.0, 460.0);
+/// The "about" dialog of an application with its own content may be taller.
+const ABOUT_HEIGHT: f32 = 640.0;
+/// The space between the edge of a dialog and its content.
+const PADDING: i8 = 16;
+
+/// A button of a dialog or a form: at least 80 by 32, with a border and rounded corners, the
+/// label in the middle. Menus, lists and tool bars keep the plain button of egui.
+pub fn push_button<'a>(label: impl Into<egui::WidgetText>) -> egui::Button<'a> {
+    let label: egui::WidgetText = label.into();
+    // A gray that shows on light and on dark surfaces.
+    let border = egui::Stroke::new(1.0, egui::Color32::from_gray(128).gamma_multiply(0.55));
+    egui::Button::new((egui::Atom::grow(), label, egui::Atom::grow()))
+        .min_size(egui::vec2(80.0, 32.0))
+        .stroke(border)
+        .corner_radius(5)
+}
+
+/// The height of the row with icon, title and close button.
+const HEADER_HEIGHT: f32 = 24.0;
+
+fn icon_id() -> egui::Id {
+    egui::Id::new("kit_dialog_icon")
+}
+
+/// The picture at the left of the title of every dialog, usually the icon of the application.
+pub fn set_dialog_icon(ctx: &egui::Context, icon: egui::TextureHandle) {
+    ctx.data_mut(|data| data.insert_temp(icon_id(), icon));
+}
+
+/// The first row of a dialog: icon at the left, title in the middle, close button at the
+/// right, and a line below. `true` if the close button was clicked. The width of the dialog
+/// has to be set before.
+pub fn dialog_header(ui: &mut egui::Ui, title: &str) -> bool {
+    let size = egui::vec2(ui.available_width(), HEADER_HEIGHT);
+    let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let square = egui::vec2(HEADER_HEIGHT, HEADER_HEIGHT);
+    let icon: Option<egui::TextureHandle> = ui.ctx().data(|data| data.get_temp(icon_id()));
+    if let Some(icon) = icon {
+        let place = egui::Rect::from_min_size(row.min, square);
+        egui::Image::new((icon.id(), square)).paint_at(ui, place);
+    }
+    let text = egui::RichText::new(title).heading();
+    let middle = row.shrink2(egui::vec2(HEADER_HEIGHT + 8.0, 0.0));
+    ui.put(middle, egui::Label::new(text).truncate());
+
+    let place = egui::Rect::from_min_size(egui::pos2(row.max.x - square.x, row.min.y), square);
+    let close = ui.interact(place, ui.id().with("close"), egui::Sense::click());
+    close.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t("common.close"))
+    });
+    let visuals = ui.style().interact(&close);
+    if close.hovered() || close.has_focus() {
+        ui.painter().rect_filled(place, 4.0, visuals.weak_bg_fill);
+    }
+    let cross = place.shrink(7.0);
+    let stroke = egui::Stroke::new(1.5, visuals.fg_stroke.color);
+    ui.painter()
+        .line_segment([cross.left_top(), cross.right_bottom()], stroke);
+    ui.painter()
+        .line_segment([cross.right_top(), cross.left_bottom()], stroke);
+    ui.separator();
+    close.clicked()
+}
+
+/// The last part of a dialog: a line, then the buttons with the same space on every side as
+/// the dialog has around its content. The buttons stand at the right; `add` adds them from
+/// right to left, so the one for leaving the dialog comes first.
+pub fn action_bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let gap = f32::from(PADDING);
+    let spacing = ui.spacing().item_spacing.y;
+    ui.add_space((gap / 2.0 - spacing).max(0.0));
+    let size = egui::vec2(ui.available_width(), 1.0);
+    let (line, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().hline(line.x_range(), line.center().y, stroke);
+    ui.add_space((gap - spacing).max(0.0));
+    let size = egui::vec2(ui.available_width(), 32.0);
+    let layout = egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(true);
+    ui.allocate_ui_with_layout(size, layout, add).inner
+}
+
+/// A dialog in the middle of the window, with the inner padding every dialog has.
+pub fn modal(ctx: &egui::Context, id: &'static str) -> egui::Modal {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(PADDING);
+    egui::Modal::new(egui::Id::new(id)).frame(frame)
+}
 
 /// The settings the font of the desktop overrides.
 const SYSTEM_FONT_SETTINGS: [&str; 6] = [
@@ -60,45 +146,42 @@ impl<A: Application> KitApp<A> {
         let title = match &dialog {
             Dialog::Settings { .. } => t("command.app.settings"),
             Dialog::Shortcuts => t("command.app.showShortcuts"),
-            Dialog::About => t("command.app.about"),
+            Dialog::About => t("about.title"),
             Dialog::Unsaved(_) => return,
         };
         let mut changes = Vec::new();
         let mut close = false;
-        let room = ctx.content_rect().size() - egui::vec2(40.0, 40.0);
-        let size = SIZE.min(room);
-        let response = egui::Modal::new(egui::Id::new("kit_dialog")).show(ctx, |ui| {
+        let about = matches!(dialog, Dialog::About);
+        let inset = 40.0 + 2.0 * f32::from(PADDING);
+        let room = ctx.content_rect().size() - egui::vec2(inset, inset);
+        let mut size = SIZE.min(room);
+        if about {
+            size.y = ABOUT_HEIGHT.min(room.y);
+        }
+        let response = modal(ctx, "kit_dialog").show(ctx, |ui| {
             ui.set_width(size.x);
             ui.set_max_height(size.y);
-            ui.heading(title.trim_end_matches('…'));
-            ui.separator();
-            let body = (size.y - 90.0).max(80.0);
+            close = dialog_header(ui, title.trim_end_matches('…'));
+            let body = (size.y - 112.0).max(80.0);
             match &mut dialog {
                 Dialog::Settings { category, drafts } => {
                     self.settings_body(ui, body, category, drafts, &mut changes)
                 }
                 Dialog::Shortcuts => self.shortcuts_body(ui, body),
                 Dialog::About => {
-                    ui.label(egui::RichText::new(self.identity.name).size(24.0).strong());
-                    ui.label(tf("welcome.version", &[("version", self.identity.version)]));
-                    ui.add_space(12.0);
-                    ui.label(t("about.thirdParty"));
-                    ui.label(t("about.icons"));
-                    ui.label(t("about.fonts"));
-                    ui.add_space(12.0);
-                    let mut cx = Context {
-                        queue: &mut self.queue,
-                        message: &mut self.message,
-                        user: &self.user,
-                        requests: &mut self.requests,
-                        folder: self.folder.as_deref(),
-                    };
-                    self.app.about_ui(ui, &mut cx);
+                    egui::ScrollArea::vertical()
+                        .max_height(body)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| self.about_body(ui));
                 }
                 Dialog::Unsaved(_) => {}
             }
-            ui.separator();
-            close = ui.button(t("common.close")).clicked();
+            action_bar(ui, |ui| {
+                close |= ui.add(push_button(t("common.close"))).clicked();
+                if about {
+                    self.about_actions(ui);
+                }
+            });
         });
         for (key, value) in changes {
             self.set_setting(key, value);
@@ -106,6 +189,39 @@ impl<A: Application> KitApp<A> {
         if !close && !response.should_close() {
             self.dialog = Some(dialog);
         }
+    }
+
+    fn about_actions(&mut self, ui: &mut egui::Ui) {
+        let mut cx = Context {
+            queue: &mut self.queue,
+            message: &mut self.message,
+            user: &self.user,
+            requests: &mut self.requests,
+            folder: self.folder.as_deref(),
+        };
+        self.app.about_actions(ui, &mut cx);
+    }
+
+    /// What the application draws, or else name, version and the notes of the kit.
+    fn about_body(&mut self, ui: &mut egui::Ui) {
+        let mut cx = Context {
+            queue: &mut self.queue,
+            message: &mut self.message,
+            user: &self.user,
+            requests: &mut self.requests,
+            folder: self.folder.as_deref(),
+        };
+        if self.app.about_dialog(ui, &mut cx) {
+            return;
+        }
+        ui.label(egui::RichText::new(self.identity.name).size(24.0).strong());
+        ui.label(tf("welcome.version", &[("version", self.identity.version)]));
+        ui.add_space(12.0);
+        ui.label(t("about.thirdParty"));
+        ui.label(t("about.icons"));
+        ui.label(t("about.fonts"));
+        ui.add_space(12.0);
+        self.app.about_ui(ui, &mut cx);
     }
 
     fn settings_body(

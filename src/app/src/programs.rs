@@ -92,7 +92,7 @@ impl Page {
             );
             let ready = !self.new_name.trim().is_empty() && !self.new_program.trim().is_empty();
             if ui
-                .add_enabled(ready, egui::Button::new(t("programs.add.button")))
+                .add_enabled(ready, kit_app::push_button(t("programs.add.button")))
                 .clicked()
             {
                 changes.push(Change::Add {
@@ -102,7 +102,10 @@ impl Page {
             }
         });
         ui.add_space(10.0);
-        if ui.button(t("programs.reset_all")).clicked() {
+        if ui
+            .add(kit_app::push_button(t("programs.reset_all")))
+            .clicked()
+        {
             changes.push(Change::ResetAll);
         }
         changes
@@ -246,7 +249,7 @@ impl Page {
                     } else {
                         t("programs.reset_one")
                     };
-                    if ui.button(label).clicked() {
+                    if ui.add(kit_app::push_button(label)).clicked() {
                         out.push(Change::Reset(provider.id.clone()));
                     }
                 }

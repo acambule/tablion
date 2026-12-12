@@ -6,7 +6,7 @@
 %global debug_package %{nil}
 
 Name:           tablion
-Version:        %{?tablion_version}%{!?tablion_version:0.1.0}
+Version:        %{?tablion_version}%{!?tablion_version:1.0.0}
 Release:        1%{?dist}
 Summary:        File manager with tabs, groups and split views
 License:        EUPL-1.2 AND MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND ISC AND Zlib AND Unicode-3.0 AND 0BSD AND Unlicense AND OFL-1.1 AND Ubuntu-font-1.0 AND CC-BY-4.0
@@ -58,5 +58,8 @@ install -D -m 0644 packaging/tablion.desktop %{buildroot}%{_datadir}/application
 %{_datadir}/applications/tablion.desktop
 
 %changelog
+* Sat Dec 12 2026 Antonio Cambule <dev@cambule.info> - 1.0.0-1
+- Release version.
+
 * Fri Dec 11 2026 Antonio Cambule <dev@cambule.info> - 0.1.0-1
 - First package of the Rust version

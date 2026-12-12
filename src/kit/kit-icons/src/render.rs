@@ -1,6 +1,6 @@
 use resvg::{tiny_skia, usvg};
 
-/// Rasterized icon: straight (non-premultiplied) RGBA, `size` x `size` pixels, always white.
+/// Rasterized icon: straight (non-premultiplied) RGBA, `size` x `size` pixels.
 pub struct Raster {
     pub size: usize,
     pub rgba: Vec<u8>,
@@ -9,9 +9,18 @@ pub struct Raster {
 /// Renders `svg` into a `px` x `px` image (clamped to 1..=512), centered and scaled to fit.
 /// All pixels are white (`255,255,255`); only the alpha channel carries the shape.
 pub fn render(svg: &str, px: u32) -> Result<Raster, String> {
+    let mut raster = render_color(&svg.replace("currentColor", "#000000"), px)?;
+    for [r, g, b, _] in raster.rgba.as_chunks_mut::<4>().0 {
+        (*r, *g, *b) = (255, 255, 255);
+    }
+    Ok(raster)
+}
+
+/// Like [`render`], but the image keeps its colors (pictures such as the icons of a desktop
+/// theme).
+pub fn render_color(svg: &str, px: u32) -> Result<Raster, String> {
     let px = px.clamp(1, 512);
-    let svg = svg.replace("currentColor", "#000000");
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default())
         .map_err(|e| format!("invalid SVG: {e}"))?;
     let mut pixmap = tiny_skia::Pixmap::new(px, px).ok_or("invalid size")?;
 
@@ -24,7 +33,8 @@ pub fn render(svg: &str, px: u32) -> Result<Raster, String> {
 
     let mut rgba = Vec::with_capacity((px * px * 4) as usize);
     for p in pixmap.pixels() {
-        rgba.extend_from_slice(&[255, 255, 255, p.demultiply().alpha()]);
+        let c = p.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
     }
     Ok(Raster {
         size: px as usize,

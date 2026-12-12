@@ -22,6 +22,7 @@ pub mod testing;
 
 pub use application::{Application, Catalogs, Identity, PanelSpec, View};
 pub use context::{Context, FileChange, file_of, file_tab};
+pub use dialogs::{action_bar, dialog_header, modal, push_button, set_dialog_icon};
 pub use frame::{KitApp, Paths};
 pub use module::Module;
 pub use run::run;

@@ -1321,65 +1321,60 @@ impl Desk {
                 mut icon,
             } => {
                 let mut answer = None;
-                let modal =
-                    egui::Modal::new(egui::Id::new("tablion_rename_group")).show(ctx, |ui| {
-                        ui.set_width(320.0);
-                        ui.heading(t("group.rename.title"));
-                        ui.add_space(6.0);
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY),
-                        );
-                        edit.request_focus();
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .selectable_label(icon.is_empty(), t("group.rename.no_icon"))
-                                .clicked()
-                            {
-                                icon.clear();
-                            }
-                            for candidate in GROUP_ICONS {
-                                let (rect, response) = ui.allocate_exact_size(
-                                    egui::vec2(26.0, 26.0),
-                                    egui::Sense::click(),
+                let modal = kit_app::modal(ctx, "tablion_rename_group").show(ctx, |ui| {
+                    ui.set_width(320.0);
+                    if kit_app::dialog_header(ui, t("group.rename.title")) {
+                        answer = Some(false);
+                    }
+                    ui.add_space(6.0);
+                    let edit =
+                        ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+                    edit.request_focus();
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .selectable_label(icon.is_empty(), t("group.rename.no_icon"))
+                            .clicked()
+                        {
+                            icon.clear();
+                        }
+                        for candidate in GROUP_ICONS {
+                            let (rect, response) = ui
+                                .allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                            if icon == *candidate {
+                                ui.painter()
+                                    .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    4.0,
+                                    ui.visuals().widgets.hovered.weak_bg_fill,
                                 );
-                                if icon == *candidate {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        4.0,
-                                        ui.visuals().selection.bg_fill,
-                                    );
-                                } else if response.hovered() {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        4.0,
-                                        ui.visuals().widgets.hovered.weak_bg_fill,
-                                    );
-                                }
-                                paint_icon(
-                                    ui,
-                                    &mut self.icons,
-                                    candidate,
-                                    rect.center(),
-                                    16.0,
-                                    ui.visuals().text_color(),
-                                );
-                                if response.clicked() {
-                                    icon = (*candidate).to_owned();
-                                }
                             }
-                        });
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if ui.button(t("dialog.ok")).clicked() || enter {
-                                answer = Some(true);
+                            paint_icon(
+                                ui,
+                                &mut self.icons,
+                                candidate,
+                                rect.center(),
+                                16.0,
+                                ui.visuals().text_color(),
+                            );
+                            if response.clicked() {
+                                icon = (*candidate).to_owned();
                             }
-                            if ui.button(t("dialog.cancel")).clicked() {
-                                answer = Some(false);
-                            }
-                        });
+                        }
                     });
+                    kit_app::action_bar(ui, |ui| {
+                        // From right to left.
+                        if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
+                            answer = Some(false);
+                        }
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.add(kit_app::push_button(t("dialog.ok"))).clicked() || enter {
+                            answer = Some(true);
+                        }
+                    });
+                });
                 if modal.should_close() {
                     answer = Some(false);
                 }
@@ -1399,9 +1394,11 @@ impl Desk {
                 let mut answer = None;
                 let mut reread = false;
                 let existing = self.groups.groups().len();
-                let modal = egui::Modal::new(egui::Id::new("tablion_import")).show(ctx, |ui| {
+                let modal = kit_app::modal(ctx, "tablion_import").show(ctx, |ui| {
                     ui.set_width(420.0);
-                    ui.heading(t("import.title"));
+                    if kit_app::dialog_header(ui, t("import.title")) {
+                        answer = Some(false);
+                    }
                     ui.add_space(4.0);
                     ui.label(t("import.intro"));
                     ui.add_space(6.0);
@@ -1412,7 +1409,7 @@ impl Desk {
                         );
                         let enter =
                             edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button(t("import.reload")).clicked() || enter {
+                        if ui.add(kit_app::push_button(t("import.reload"))).clicked() || enter {
                             reread = true;
                         }
                     });
@@ -1483,18 +1480,16 @@ impl Desk {
                             }
                         }
                     }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    kit_app::action_bar(ui, |ui| {
+                        // From right to left.
+                        if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
+                            answer = Some(false);
+                        }
                         let ready =
                             matches!(d.state, ImportState::Ready(_)) && d.chosen.iter().any(|c| *c);
-                        if ui
-                            .add_enabled(ready, egui::Button::new(t("import.start")))
-                            .clicked()
-                        {
+                        let start = kit_app::push_button(t("import.start"));
+                        if ui.add_enabled(ready, start).clicked() {
                             answer = Some(true);
-                        }
-                        if ui.button(t("dialog.cancel")).clicked() {
-                            answer = Some(false);
                         }
                     });
                 });
@@ -1534,22 +1529,24 @@ impl Desk {
                     &[("name", &g.name), ("count", &tabs.to_string())],
                 );
                 let mut answer = None;
-                let modal =
-                    egui::Modal::new(egui::Id::new("tablion_close_group")).show(ctx, |ui| {
-                        ui.set_width(320.0);
-                        ui.heading(t("group.close.title"));
-                        ui.add_space(6.0);
-                        ui.label(ask);
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui.button(t("group.close.confirm")).clicked() {
-                                answer = Some(true);
-                            }
-                            if ui.button(t("dialog.cancel")).clicked() {
-                                answer = Some(false);
-                            }
-                        });
+                let modal = kit_app::modal(ctx, "tablion_close_group").show(ctx, |ui| {
+                    ui.set_width(320.0);
+                    if kit_app::dialog_header(ui, t("group.close.title")) {
+                        answer = Some(false);
+                    }
+                    ui.add_space(6.0);
+                    ui.label(ask);
+                    kit_app::action_bar(ui, |ui| {
+                        // From right to left.
+                        if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
+                            answer = Some(false);
+                        }
+                        let confirm = kit_app::push_button(t("group.close.confirm"));
+                        if ui.add(confirm).clicked() {
+                            answer = Some(true);
+                        }
                     });
+                });
                 if modal.should_close() {
                     answer = Some(false);
                 }

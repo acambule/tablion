@@ -17,7 +17,28 @@ pub use model::{
     BottomSession, GlobalSession, OpenItem, UiSession, VERSION, WindowGeometry, WorkspaceSession,
     remember_recent,
 };
-pub use store::{Loaded, SessionStore, keep_unusable, workspace_key, write_text};
+pub use store::{Loaded, SessionStore, keep_unusable, move_missing, workspace_key, write_text};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod move_tests {
+    #[test]
+    fn files_move_once_and_nothing_is_overwritten() {
+        let base = std::env::temp_dir().join(format!("kit-session-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (old, new) = (base.join("old"), base.join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("a.json"), "old a").unwrap();
+        std::fs::write(old.join("b.json"), "old b").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("b.json"), "new b").unwrap();
+        super::move_missing(&old, &new, &["a.json", "b.json", "gone.json"]).unwrap();
+        let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap();
+        assert_eq!(read(new.join("a.json")), "old a");
+        assert_eq!(read(new.join("b.json")), "new b");
+        assert!(!old.join("a.json").exists() && old.join("b.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

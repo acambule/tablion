@@ -48,6 +48,27 @@ pub fn workspace_key(root: &Path) -> String {
     format!("{slug}-{hash:016x}")
 }
 
+/// Moves files (or folders) of an earlier place to `to`. A name that is already there stays as it
+/// is, one that is not in `from` is skipped. For sessions that were kept somewhere else before.
+pub fn move_missing(from: &Path, to: &Path, names: &[&str]) -> std::io::Result<()> {
+    for name in names {
+        let (old, new) = (from.join(name), to.join(name));
+        if old == new || new.symlink_metadata().is_ok() || old.symlink_metadata().is_err() {
+            continue;
+        }
+        std::fs::create_dir_all(to)?;
+        // Another drive cannot be renamed to; a single file can still be copied.
+        if let Err(e) = std::fs::rename(&old, &new) {
+            if !old.is_file() {
+                return Err(e);
+            }
+            std::fs::copy(&old, &new)?;
+            std::fs::remove_file(&old)?;
+        }
+    }
+    Ok(())
+}
+
 impl SessionStore {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }

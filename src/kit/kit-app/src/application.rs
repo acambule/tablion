@@ -87,6 +87,12 @@ pub trait Application {
     /// Draws one of [`Application::settings_pages`].
     fn settings_page_ui(&mut self, _page: &str, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
 
+    /// Draws the whole "about" dialog (without title and close button) and returns `true`;
+    /// `false` keeps the one of the kit.
+    fn about_dialog(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) -> bool {
+        false
+    }
+
     /// Adds to the "about" dialog, below the name and the version.
     fn about_ui(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
 
@@ -190,6 +196,10 @@ pub trait Application {
     fn icons(&self) -> &'static [(&'static str, &'static str)] {
         &[]
     }
+
+    /// Buttons of the application in the action bar of the "about" dialog, left of the close
+    /// button; see [`crate::action_bar`] for their order.
+    fn about_actions(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}
 
     /// Additional content of the welcome page.
     fn welcome_ui(&mut self, _ui: &mut egui::Ui, _cx: &mut Context<'_>) {}

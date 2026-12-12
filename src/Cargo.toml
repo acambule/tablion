@@ -5,7 +5,7 @@ members = ["kit/*", "crates/*", "app", "xtask"]
 default-members = ["app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "EUPL-1.2" # see ../LICENSE and THIRD-PARTY.md
 

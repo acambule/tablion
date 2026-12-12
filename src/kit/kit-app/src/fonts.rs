@@ -16,6 +16,8 @@ use kit_settings::{Layer, resolve_value};
 
 /// The size egui's own spacing fits; other sizes scale the spacing with them.
 const SPACING_BASE: f32 = 13.5;
+/// The room around the text of a button (egui's own 4 by 1 looks cramped).
+const BUTTON_PADDING: egui::Vec2 = egui::vec2(10.0, 4.0);
 
 /// The fonts of the desktop; sizes in typographic points (as the desktop counts them).
 #[derive(Clone, Debug, PartialEq)]
@@ -123,7 +125,7 @@ pub(crate) fn apply_sizes(ctx: &egui::Context, sizes: FontSizes) {
         let base = egui::style::Spacing::default();
         let s = &mut style.spacing;
         s.item_spacing = base.item_spacing * k;
-        s.button_padding = base.button_padding * k;
+        s.button_padding = BUTTON_PADDING * k;
         s.interact_size = base.interact_size * k;
         s.indent = base.indent * k;
         s.icon_width = base.icon_width * k;

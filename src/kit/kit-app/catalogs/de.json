@@ -1,5 +1,6 @@
 // Texte des Anwendungsrahmens (Deutsch).
 {
+  "about.title": "Über / Info",
   "panel.welcome": "Willkommen",
   "welcome.version": "Version {version}",
   "about.thirdParty": "Enthält Open-Source-Bestandteile:",

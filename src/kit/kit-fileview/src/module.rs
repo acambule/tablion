@@ -352,14 +352,15 @@ impl ExplorerModule {
         };
         let mut yes = false;
         let mut no = false;
-        let response = egui::Modal::new(egui::Id::new("kit_fileview_delete")).show(ctx, |ui| {
-            ui.set_max_width(420.0);
+        let response = kit_app::modal(ctx, "kit_fileview_delete").show(ctx, |ui| {
+            ui.set_width(420.0);
+            no |= kit_app::dialog_header(ui, t(action));
             ui.label(tf(question, &[("name", &name)]));
             ui.weak(confirm.path.display().to_string());
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                yes = ui.button(t(action)).clicked();
-                no = ui.button(t("explorer.cancel")).clicked();
+            kit_app::action_bar(ui, |ui| {
+                // From right to left.
+                no |= ui.add(kit_app::push_button(t("explorer.cancel"))).clicked();
+                yes = ui.add(kit_app::push_button(t(action))).clicked();
             });
         });
         yes |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));

@@ -21,6 +21,7 @@ workspace = true
 [dependencies]
 kit-app = { path = "../kit/kit-app" }
 kit-tasks = { path = "../kit/kit-tasks" }
+kit-session = { path = "../kit/kit-session" }
 kit-settings = { path = "../kit/kit-settings" }
 tracing = "0.1"
 serde_json = "1"

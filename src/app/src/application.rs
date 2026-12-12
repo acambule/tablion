@@ -210,6 +210,10 @@ pub enum Report {
     },
     /// Ark has extracted the files that were dropped.
     Extracted,
+    /// What the dialog "About" shows of the system.
+    About(Box<crate::about::Facts>),
+    /// The icon of the titles of the dialogs, if the theme has one.
+    DialogIcon(Option<egui::ColorImage>),
     /// Whether Tablion is the program for folders now, or why not.
     DefaultManager(Result<(), String>),
     /// The entry for the dialog "Properties" was read, with the programs for its type.
@@ -304,6 +308,7 @@ pub struct Tablion {
     open_with: OpenWith,
     /// The programs that do archives for us, and what the user set up.
     tools: Tools,
+    about: crate::about::About,
     /// The functions that an installed program serves; `None` until the look at the system is
     /// done (they count as available meanwhile).
     tools_available: Option<std::collections::BTreeSet<String>>,
@@ -383,6 +388,7 @@ impl Default for Tablion {
             options: crate::settings::Options::default(),
             open_with: OpenWith::default(),
             tools: Tools::new(&tablion_core::tools::Config::default()),
+            about: Default::default(),
             tools_available: None,
             tools_config: tools::Config::default(),
             tools_store: None,
@@ -1007,7 +1013,10 @@ impl Tablion {
         ui.add(egui::Label::new(egui::RichText::new(t("data.session.hint")).weak()).wrap());
         ui.horizontal(|ui| {
             for command in ["session.export", "session.import"] {
-                if ui.button(t(&format!("command.{command}"))).clicked() {
+                if ui
+                    .add(kit_app::push_button(t(&format!("command.{command}"))))
+                    .clicked()
+                {
                     cx.command(command.to_owned());
                 }
             }
@@ -1018,40 +1027,52 @@ impl Tablion {
         if self.legacy_asked {
             ui.add(egui::Label::new(t("data.legacy.ask")).wrap());
             ui.horizontal(|ui| {
-                if ui.button(t("data.legacy.yes")).clicked() {
+                if ui.add(kit_app::push_button(t("data.legacy.yes"))).clicked() {
                     self.legacy_asked = false;
                     self.start_legacy_import();
                 }
-                if ui.button(t("dialog.cancel")).clicked() {
+                if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
                     self.legacy_asked = false;
                 }
             });
-        } else if ui.button(t("data.legacy.button")).clicked() {
+        } else if ui
+            .add(kit_app::push_button(t("data.legacy.button")))
+            .clicked()
+        {
             self.legacy_asked = true;
         }
         ui.add_space(14.0);
         ui.label(egui::RichText::new(t("data.settings")).strong());
         ui.add(egui::Label::new(egui::RichText::new(t("data.settings.hint")).weak()).wrap());
-        if ui.button(t("data.settings.reset")).clicked() {
+        if ui
+            .add(kit_app::push_button(t("data.settings.reset")))
+            .clicked()
+        {
             cx.reset_settings();
         }
         ui.add_space(14.0);
         ui.label(egui::RichText::new(t("data.factory")).strong());
         ui.add(egui::Label::new(egui::RichText::new(t("data.factory.hint")).weak()).wrap());
         if !self.reset_asked {
-            if ui.button(t("data.factory.reset")).clicked() {
+            if ui
+                .add(kit_app::push_button(t("data.factory.reset")))
+                .clicked()
+            {
                 self.reset_asked = true;
             }
             return;
         }
         ui.add(egui::Label::new(t("data.factory.ask")).wrap());
         ui.horizontal(|ui| {
-            if ui.button(t("data.factory.yes")).clicked() {
+            if ui
+                .add(kit_app::push_button(t("data.factory.yes")))
+                .clicked()
+            {
                 self.reset_asked = false;
                 cx.reset_settings();
                 self.start_reset();
             }
-            if ui.button(t("dialog.cancel")).clicked() {
+            if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
                 self.reset_asked = false;
             }
         });
@@ -1146,8 +1167,10 @@ impl Tablion {
     fn start_reset(&mut self) {
         self.reset_started = true;
         let mut files = Vec::new();
+        if let Some(state) = kit_settings::state_dir() {
+            files.push(Store::new(&state).path().to_owned());
+        }
         if let Some(data) = kit_settings::data_dir() {
-            files.push(Store::new(&data).path().to_owned());
             files.push(PlacesStore::new(&data).path().to_owned());
         }
         if let Some(config) = kit_settings::config_dir() {
@@ -1289,6 +1312,21 @@ impl Tablion {
         }
     }
 
+    /// Reads what the dialog "About" shows, on a task.
+    fn look_up_about(&self) {
+        self.tasks.spawn(Spec::lane("about"), |job| {
+            job.send(Report::About(Box::new(crate::about::gather())));
+            Ok(())
+        });
+    }
+
+    fn look_up_dialog_icon(&self) {
+        self.tasks.spawn(Spec::lane("dialog-icon"), |job| {
+            job.send(Report::DialogIcon(crate::about::header_icon()));
+            Ok(())
+        });
+    }
+
     /// Makes Tablion the program for folders, on a task: files are read and written.
     fn make_default_manager(&self) {
         let open_with = self.open_with.clone();
@@ -1426,10 +1464,20 @@ impl Application for Tablion {
         }
     }
 
-    fn about_ui(&mut self, ui: &mut egui::Ui, _cx: &mut Context<'_>) {
-        ui.label(t("about.description"));
-        ui.add_space(6.0);
-        ui.label(t("about.license"));
+    fn about_actions(&mut self, ui: &mut egui::Ui, _cx: &mut Context<'_>) {
+        self.about.actions(ui);
+    }
+
+    fn about_dialog(&mut self, ui: &mut egui::Ui, _cx: &mut Context<'_>) -> bool {
+        if self.about.opened(ui.ctx()) {
+            self.look_up_about();
+        }
+        match self.about.ui(ui) {
+            Some(crate::about::Action::Open(path)) => self.open(path),
+            Some(crate::about::Action::MakeDefault) => self.make_default_manager(),
+            None => {}
+        }
+        true
     }
 
     fn settings(&self) -> Vec<kit_app::SettingDef> {
@@ -1754,6 +1802,7 @@ impl Application for Tablion {
         let _ = self.window.set(cc.egui_ctx.clone());
         self.watch_volumes = true;
         self.look_for_tools();
+        self.look_up_dialog_icon();
         if self.clipboard.is_none() {
             self.connect_clipboard(cc);
         }
@@ -1991,10 +2040,28 @@ impl Application for Tablion {
                     ..
                 } => self.sidebar.set_volumes(volumes),
                 Event::Message {
+                    message: Report::About(facts),
+                    ..
+                } => self.about.set_facts(*facts),
+                Event::Message {
+                    message: Report::DialogIcon(image),
+                    ..
+                } => {
+                    if let Some(image) = image {
+                        let options = egui::TextureOptions::LINEAR;
+                        let icon = ctx.load_texture("dialog.icon", image, options);
+                        kit_app::set_dialog_icon(ctx, icon);
+                    }
+                }
+                Event::Message {
                     message: Report::DefaultManager(result),
                     ..
                 } => match result {
-                    Ok(()) => cx.message(t("default.done").to_owned()),
+                    Ok(()) => {
+                        // An open dialog shows the new program.
+                        self.look_up_about();
+                        cx.message(t("default.done").to_owned());
+                    }
                     Err(reason) => cx.message(tf("default.failed", &[("reason", &reason)])),
                 },
                 Event::Message {

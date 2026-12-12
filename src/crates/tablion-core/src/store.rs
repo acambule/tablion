@@ -29,16 +29,16 @@ pub struct Loaded {
     pub may_save: bool,
 }
 
-/// The file of the groups: `workspaces.json` in the data folder.
+/// The file of the groups: `workspaces.json` in the state folder.
 #[derive(Clone, Debug)]
 pub struct Store {
     path: PathBuf,
 }
 
 impl Store {
-    pub fn new(data_dir: &Path) -> Self {
+    pub fn new(state_dir: &Path) -> Self {
         Self {
-            path: data_dir.join("workspaces.json"),
+            path: state_dir.join("workspaces.json"),
         }
     }
 

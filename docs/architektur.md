@@ -135,8 +135,9 @@ Ablauf jeder Operation: **planen → Konflikte klären → ausführen → prüfe
 | Datei | Inhalt |
 | --- | --- |
 | `~/.config/tablion/` | Einstellungen, Tastenbelegung |
-| `~/.local/share/tablion/workspaces.json` | Gruppen, Panes, Tabs |
-| `~/.local/share/tablion/navigator.json` | Seitenleiste |
+| `~/.local/state/tablion/workspaces.json` | Gruppen, Panes, Tabs |
+| `~/.local/state/tablion/session.json` | Fenster und Oberfläche |
+| `~/.local/share/tablion/places.json` | Seitenleiste |
 | `~/.local/state/tablion/` | Journal, Logs, Absturzberichte |
 
 - Schreiben: temporäre Datei, fsync, rename, fsync des Ordners.

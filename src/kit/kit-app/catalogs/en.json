@@ -1,5 +1,6 @@
 // Texts of the application frame (English).
 {
+  "about.title": "About",
   "panel.welcome": "Welcome",
   "welcome.version": "Version {version}",
   "about.thirdParty": "Contains open source components:",

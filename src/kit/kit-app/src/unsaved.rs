@@ -109,10 +109,11 @@ impl<A: Application> KitApp<A> {
     pub(crate) fn unsaved_dialog(&mut self, question: Question, ctx: &egui::Context) {
         let names: Vec<String> = question.ids.iter().map(|id| self.title_of(id)).collect();
         let mut answer = None;
-        let response = egui::Modal::new(egui::Id::new("kit_unsaved")).show(ctx, |ui| {
-            ui.set_max_width(460.0);
-            ui.heading(t("unsaved.title"));
-            ui.add_space(6.0);
+        let response = crate::dialogs::modal(ctx, "kit_unsaved").show(ctx, |ui| {
+            ui.set_width(460.0);
+            if crate::dialogs::dialog_header(ui, t("unsaved.title")) {
+                answer = Some(Answer::Cancel);
+            }
             let text = if question.quit {
                 t("unsaved.before_quit")
             } else {
@@ -126,14 +127,14 @@ impl<A: Application> KitApp<A> {
                         ui.label(tf("unsaved.entry", &[("name", name)]));
                     }
                 });
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            crate::dialogs::action_bar(ui, |ui| {
+                // From right to left.
                 for (key, value) in [
-                    ("unsaved.save", Answer::Save),
-                    ("unsaved.discard", Answer::Discard),
                     ("unsaved.cancel", Answer::Cancel),
+                    ("unsaved.discard", Answer::Discard),
+                    ("unsaved.save", Answer::Save),
                 ] {
-                    if ui.button(t(key)).clicked() {
+                    if ui.add(crate::dialogs::push_button(t(key))).clicked() {
                         answer = Some(value);
                     }
                 }

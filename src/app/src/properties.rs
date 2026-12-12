@@ -474,9 +474,11 @@ pub fn show(ctx: &egui::Context, icons: &mut IconManager, d: &mut PropertiesDial
     if d.reload_at.is_some() {
         ctx.request_repaint_after(RELOAD_AFTER);
     }
-    let modal = egui::Modal::new(egui::Id::new("tablion_properties")).show(ctx, |ui| {
+    let modal = kit_app::modal(ctx, "tablion_properties").show(ctx, |ui| {
         ui.set_width(520.0);
-        ui.heading(t("props.title"));
+        if kit_app::dialog_header(ui, t("props.title")) {
+            answer = Answer::Cancel;
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut d.tab, Tab::General, t("props.general"));
@@ -510,20 +512,18 @@ pub fn show(ctx: &egui::Context, icons: &mut IconManager, d: &mut PropertiesDial
                 ui.label(RichText::new(t("props.read_only")).weak());
             }
         }
-        ui.add_space(8.0);
-        ui.separator();
         let dirty = !d.changes().is_empty();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(t("dialog.cancel")).clicked() {
+        kit_app::action_bar(ui, |ui| {
+            if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
                 answer = Answer::Cancel;
             }
             if ui
-                .add_enabled(dirty, egui::Button::new(t("props.apply")))
+                .add_enabled(dirty, kit_app::push_button(t("props.apply")))
                 .clicked()
             {
                 answer = Answer::Apply { close: false };
             }
-            if ui.button(t("dialog.ok")).clicked() {
+            if ui.add(kit_app::push_button(t("dialog.ok"))).clicked() {
                 answer = Answer::Apply { close: true };
             }
         });

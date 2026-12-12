@@ -450,12 +450,14 @@ impl Jobs {
         let mut cancel = Vec::new();
         egui::Window::new(t("jobs.title"))
             .id(egui::Id::new("tablion_jobs"))
-            .open(&mut open)
+            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(16))
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -36.0))
             .show(ctx, |ui| {
                 ui.set_width(340.0);
+                open = !kit_app::dialog_header(ui, t("jobs.title"));
                 for (job, a) in &self.active {
                     ui.horizontal(|ui| {
                         ui.strong(t(a.label));
@@ -463,7 +465,7 @@ impl Jobs {
                             ui.weak(t("jobs.paused"));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(t("jobs.cancel")).clicked() {
+                            if ui.add(kit_app::push_button(t("jobs.cancel"))).clicked() {
                                 cancel.push(*job);
                             }
                             let key = if a.paused {
@@ -471,7 +473,7 @@ impl Jobs {
                             } else {
                                 "jobs.pause"
                             };
-                            if ui.button(t(key)).clicked() {
+                            if ui.add(kit_app::push_button(t(key))).clicked() {
                                 pause.push((*job, !a.paused));
                             }
                         });
@@ -553,28 +555,30 @@ impl Jobs {
             ),
         };
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::new("tablion_confirm_files")).show(ctx, |ui| {
+        let modal = kit_app::modal(ctx, "tablion_confirm_files").show(ctx, |ui| {
             ui.set_width(340.0);
-            ui.heading(t(title));
+            if kit_app::dialog_header(ui, t(title)) {
+                answer = Some(false);
+            }
             ui.add_space(6.0);
             ui.label(ask);
             if permanent {
                 ui.add_space(4.0);
                 ui.label(t("confirm.delete.warning"));
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let ok = ui.button(t(button));
+            kit_app::action_bar(ui, |ui| {
+                // From right to left.
+                let cancel = ui.add(kit_app::push_button(t("dialog.cancel")));
                 // A permanent deletion is not answered by a stray Enter.
-                if ok.clicked() || (!permanent && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                    answer = Some(true);
-                }
-                let cancel = ui.button(t("dialog.cancel"));
                 if permanent {
                     cancel.request_focus();
                 }
                 if cancel.clicked() {
                     answer = Some(false);
+                }
+                let ok = ui.add(kit_app::push_button(t(button)));
+                if ok.clicked() || (!permanent && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    answer = Some(true);
                 }
             });
         });
@@ -601,9 +605,11 @@ impl Jobs {
         match question {
             Question::Conflict(q) => {
                 let mut choice = None;
-                let modal = egui::Modal::new(egui::Id::new("tablion_conflict")).show(ctx, |ui| {
+                let modal = kit_app::modal(ctx, "tablion_conflict").show(ctx, |ui| {
                     ui.set_width(420.0);
-                    ui.heading(t("conflict.title"));
+                    if kit_app::dialog_header(ui, t("conflict.title")) {
+                        choice = Some(Resolution::Cancel);
+                    }
                     ui.add_space(6.0);
                     ui.label(tf("conflict.ask", &[("name", &name_of(&q.target))]));
                     ui.add_space(6.0);
@@ -612,16 +618,17 @@ impl Jobs {
                     if q.same_entry {
                         ui.label(t("conflict.same"));
                     }
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for r in &q.allowed {
-                            if ui.button(t(resolution_key(*r))).clicked() {
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut for_all, t("conflict.for_all"));
+                    kit_app::action_bar(ui, |ui| {
+                        // From right to left.
+                        for r in q.allowed.iter().rev() {
+                            let button = kit_app::push_button(t(resolution_key(*r)));
+                            if ui.add(button).clicked() {
                                 choice = Some(*r);
                             }
                         }
                     });
-                    ui.add_space(4.0);
-                    ui.checkbox(&mut for_all, t("conflict.for_all"));
                 });
                 if modal.should_close() {
                     choice = Some(Resolution::Cancel);
@@ -639,29 +646,31 @@ impl Jobs {
             Question::Failure(q) => {
                 let mut choice = None;
                 let label = self.active.get(&q.job).map_or("", |a| t(a.label));
-                let modal = egui::Modal::new(egui::Id::new("tablion_failure")).show(ctx, |ui| {
+                let modal = kit_app::modal(ctx, "tablion_failure").show(ctx, |ui| {
                     ui.set_width(440.0);
-                    ui.heading(t("failure.title"));
+                    if kit_app::dialog_header(ui, t("failure.title")) {
+                        choice = Some(FailureChoice::Abort);
+                    }
                     ui.add_space(6.0);
                     ui.label(tf(
                         "failure.ask",
                         &[("label", label), ("path", &path_text(&q.error.path))],
                     ));
                     ui.label(error_text(q.error.kind, &q.error.detail));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut for_all, t("failure.for_all"));
+                    kit_app::action_bar(ui, |ui| {
+                        // From right to left.
                         for (c, key) in [
-                            (FailureChoice::Retry, "failure.retry"),
-                            (FailureChoice::Skip, "failure.skip"),
                             (FailureChoice::Abort, "failure.abort"),
+                            (FailureChoice::Skip, "failure.skip"),
+                            (FailureChoice::Retry, "failure.retry"),
                         ] {
-                            if ui.button(t(key)).clicked() {
+                            if ui.add(kit_app::push_button(t(key))).clicked() {
                                 choice = Some(c);
                             }
                         }
                     });
-                    ui.add_space(4.0);
-                    ui.checkbox(&mut for_all, t("failure.for_all"));
                 });
                 if modal.should_close() {
                     choice = Some(FailureChoice::Abort);
@@ -699,9 +708,11 @@ impl Jobs {
             .iter()
             .filter(|i| i.status == ItemStatus::Skipped)
             .count();
-        let modal = egui::Modal::new(egui::Id::new("tablion_report")).show(ctx, |ui| {
+        let modal = kit_app::modal(ctx, "tablion_report").show(ctx, |ui| {
             ui.set_width(480.0);
-            ui.heading(t("report.title"));
+            if kit_app::dialog_header(ui, t("report.title")) {
+                done = true;
+            }
             ui.add_space(6.0);
             ui.label(headline);
             ui.add_space(4.0);
@@ -721,10 +732,9 @@ impl Jobs {
             if skipped > 0 {
                 ui.label(tf("report.skipped", &[("count", &skipped.to_string())]));
             }
-            ui.add_space(8.0);
-            if ui.button(t("dialog.ok")).clicked() {
-                done = true;
-            }
+            kit_app::action_bar(ui, |ui| {
+                done |= ui.add(kit_app::push_button(t("dialog.ok"))).clicked();
+            });
         });
         if done || modal.should_close() {
             self.problems.remove(0);
@@ -733,19 +743,20 @@ impl Jobs {
 
     fn interrupted_dialog(&mut self, ctx: &egui::Context) {
         let mut done = false;
-        let modal = egui::Modal::new(egui::Id::new("tablion_interrupted")).show(ctx, |ui| {
+        let modal = kit_app::modal(ctx, "tablion_interrupted").show(ctx, |ui| {
             ui.set_width(480.0);
-            ui.heading(t("interrupted.title"));
+            if kit_app::dialog_header(ui, t("interrupted.title")) {
+                done = true;
+            }
             ui.add_space(6.0);
             ui.label(t("interrupted.ask"));
             ui.add_space(4.0);
             for job in &self.interrupted {
                 ui.label(format!("• {}", t(operation_key(&job.request.operation))));
             }
-            ui.add_space(8.0);
-            if ui.button(t("dialog.ok")).clicked() {
-                done = true;
-            }
+            kit_app::action_bar(ui, |ui| {
+                done |= ui.add(kit_app::push_button(t("dialog.ok"))).clicked();
+            });
         });
         if done || modal.should_close() {
             if let Some(journal) = &self.journal {

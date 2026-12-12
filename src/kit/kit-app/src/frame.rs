@@ -56,6 +56,7 @@ const OWN: &[&str] = &[
 #[derive(Clone, Debug, Default)]
 pub struct Paths {
     pub config: Option<PathBuf>,
+    /// The folder of the session (`session.json`): the state folder of the user.
     pub data: Option<PathBuf>,
 }
 
@@ -64,7 +65,7 @@ impl Paths {
     pub fn user() -> Self {
         Self {
             config: kit_settings::config_dir(),
-            data: kit_settings::data_dir(),
+            data: kit_settings::state_dir(),
         }
     }
 }

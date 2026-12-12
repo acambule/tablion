@@ -1471,3 +1471,15 @@ fn the_sidebar_and_settings_of_the_old_version_are_taken_over_and_the_old_files_
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_about_dialog_is_drawn() {
+    let mut app = KitApp::new(IDENTITY, Tablion::default(), Paths::default());
+    let ctx = egui::Context::default();
+    testing::frame(&mut app, &ctx);
+    app.execute("app.about", &ctx);
+    for _ in 0..3 {
+        testing::frame(&mut app, &ctx);
+    }
+    assert_eq!(app.message(), None);
+}

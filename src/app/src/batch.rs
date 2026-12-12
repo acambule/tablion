@@ -117,9 +117,11 @@ fn problem_text(problem: Problem) -> &'static str {
 /// Draws the dialog.
 pub fn show(ctx: &egui::Context, d: &mut BatchDialog) -> Answer {
     let mut answer = Answer::Pending;
-    let modal = egui::Modal::new(egui::Id::new("tablion_batch_rename")).show(ctx, |ui| {
+    let modal = kit_app::modal(ctx, "tablion_batch_rename").show(ctx, |ui| {
         ui.set_width(660.0);
-        ui.heading(t("rename.title"));
+        if kit_app::dialog_header(ui, t("rename.title")) {
+            answer = Answer::Cancel;
+        }
         ui.add_space(6.0);
         ui.label(t("rename.rule"));
         let hint = if d.regex {
@@ -176,14 +178,14 @@ pub fn show(ctx: &egui::Context, d: &mut BatchDialog) -> Answer {
             })
             .weak(),
         );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let apply = ui.add_enabled(d.plan.can_apply(), egui::Button::new(t("rename.apply")));
-            if apply.clicked() {
-                answer = Answer::Apply;
-            }
-            if ui.button(t("dialog.cancel")).clicked() {
+        kit_app::action_bar(ui, |ui| {
+            // From right to left.
+            if ui.add(kit_app::push_button(t("dialog.cancel"))).clicked() {
                 answer = Answer::Cancel;
+            }
+            let apply = kit_app::push_button(t("rename.apply"));
+            if ui.add_enabled(d.plan.can_apply(), apply).clicked() {
+                answer = Answer::Apply;
             }
         });
     });

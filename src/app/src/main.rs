@@ -1,11 +1,13 @@
 //! Entry point: hands the application to the kit.
 
+mod about;
 mod application;
 mod batch;
 mod desk;
 mod fileops;
 mod identity;
 mod jobs;
+mod licenses;
 mod openwith;
 mod pane;
 mod places;
@@ -48,9 +50,21 @@ fn main() -> kit_app::eframe::Result {
 /// The groups of the last session, read before the window opens: nothing waits for this yet.
 fn saved_state() -> (Option<tablion_core::Loaded>, Option<tablion_core::Store>) {
     kit_settings::set_app_id(identity::IDENTITY.id);
-    let Some(dir) = kit_settings::data_dir() else {
+    let Some(dir) = kit_settings::state_dir() else {
         return (None, None);
     };
+    // The groups used to be kept in the data folder; what is there moves over once.
+    if let Some(old) = kit_settings::data_dir() {
+        let names = [
+            "workspaces.json",
+            "workspaces.json.bak1",
+            "workspaces.json.bak2",
+            "workspaces.json.bak3",
+        ];
+        if let Err(e) = kit_session::move_missing(&old, &dir, &names) {
+            eprintln!("the groups of the last session were not moved: {e}");
+        }
+    }
     let store = tablion_core::Store::new(&dir);
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)
