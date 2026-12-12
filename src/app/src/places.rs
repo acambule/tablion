@@ -1,4 +1,4 @@
-//! The sidebar: the places of the user, the favorites and the drives, drawn as one list. What
+//! The sidebar: the places of the user, the favorites, the remote folders and the drives, drawn as one list. What
 //! the entries are and how they are saved is in `tablion-core`; this file draws them, takes the
 //! clicks and drags, and tells the application what to do (as [`SideEvent`]s).
 
@@ -58,9 +58,9 @@ enum Action {
     ShowGroup(Kind),
     ShowAll,
     Remove(u64),
-    AddFolder(PathBuf),
-    AddFolders(Vec<PathBuf>),
-    AddSeparator,
+    AddFolder(Kind, PathBuf),
+    AddFolders(Kind, Vec<PathBuf>),
+    AddSeparator(Kind),
     Mount(String),
     Unmount {
         volume: Volume,
@@ -104,6 +104,10 @@ pub struct Sidebar {
     /// The entry that is dragged to another place in the list.
     dragging: Option<u64>,
     icons: IconManager,
+    /// The entry clicked last, as long as nothing else was done: F2 renames it.
+    focused: Option<u64>,
+    /// Whether the list was drawn since [`Sidebar::keep_focus_if_drawn`] was called.
+    drawn: bool,
     /// The entry or heading whose icon is being chosen.
     picking: Option<(Picked, Box<IconPicker>)>,
     volumes: Vec<Volume>,
@@ -120,6 +124,8 @@ impl Sidebar {
             renaming: None,
             dragging: None,
             icons: IconManager::new(),
+            focused: None,
+            drawn: false,
             picking: None,
             volumes: Vec::new(),
         }
@@ -265,14 +271,58 @@ impl Sidebar {
         }
     }
 
+    /// Starts to rename the entry that was clicked last; `false` if there is none.
+    pub fn rename_focused(&mut self) -> bool {
+        let Some(id) = self.focused else {
+            return false;
+        };
+        self.apply(vec![Action::BeginRename(id)]);
+        true
+    }
+
+    /// Whether F2 belongs to the sidebar.
+    pub fn has_focus(&self) -> bool {
+        self.focused.is_some()
+    }
+
+    /// Something else was done: F2 belongs to the files again.
+    pub fn blur(&mut self) {
+        self.focused = None;
+    }
+
+    /// A sidebar that is hidden has no entry for F2. Call it once a frame, after [`Self::show`].
+    pub fn keep_focus_if_drawn(&mut self) {
+        if !std::mem::take(&mut self.drawn) {
+            self.blur();
+        }
+    }
+
+    /// A press beside the list or a key other than F2 takes the focus away.
+    fn lose_focus(&mut self, ui: &Ui) {
+        let area = ui.max_rect();
+        let elsewhere = ui.input(|i| {
+            i.events.iter().any(|event| match event {
+                egui::Event::PointerButton { pos, pressed, .. } => *pressed && !area.contains(*pos),
+                egui::Event::Key { key, pressed, .. } => *pressed && *key != egui::Key::F2,
+                egui::Event::Text(_) => true,
+                _ => false,
+            })
+        });
+        if elsewhere {
+            self.blur();
+        }
+    }
+
     /// Draws the list. `current` is the folder of the shown pane, which is marked.
     pub fn show(&mut self, ui: &mut Ui, current: Option<&Path>) -> Vec<SideEvent> {
+        self.drawn = true;
+        self.lose_focus(ui);
         let mut actions = Vec::new();
         let mut slots: Vec<Slot> = Vec::new();
         let groups: Vec<Group> = self.places.groups().to_vec();
         let has_hidden = self.places.has_hidden();
         let dragging_files = kit_dnd::is_active(ui.ctx());
-        let mut favorites_zones: Vec<Rect> = Vec::new();
+        let mut folder_zones: Vec<(Kind, Rect)> = Vec::new();
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -304,15 +354,14 @@ impl Sidebar {
                             });
                         }
                     }
-                    if group.kind == Kind::Favorites {
+                    if group.kind.holds_folders() {
                         // The header and, while files are dragged, a strip below the list take
-                        // folders as new favorites; over an entry a folder goes into it.
-                        favorites_zones.push(header);
+                        // folders into the group; over an entry a folder goes into that one.
+                        folder_zones.push((group.kind, header));
                         if dragging_files {
-                            favorites_zones.push(
-                                ui.allocate_space(vec2(ui.available_width(), row_height(ui)))
-                                    .1,
-                            );
+                            let strip =
+                                ui.allocate_space(vec2(ui.available_width(), row_height(ui)));
+                            folder_zones.push((group.kind, strip.1));
                         }
                     }
                     ui.add_space(6.0);
@@ -330,7 +379,7 @@ impl Sidebar {
                 });
             });
 
-        self.files_onto_favorites(ui, &favorites_zones, &mut actions);
+        self.folders_onto_groups(ui, &folder_zones, &mut actions);
         self.finish_drag(ui, &slots, &mut actions);
         self.apply(actions)
     }
@@ -386,15 +435,15 @@ impl Sidebar {
             .filter(|e| e.hidden && !e.absent)
             .collect();
         kit_app::context_menu(&response, |ui| {
-            if group.kind == Kind::Favorites {
+            if group.kind.holds_folders() {
                 if let Some(folder) = current
                     && ui.button(t("places.add_current")).clicked()
                 {
-                    actions.push(Action::AddFolder(folder.to_path_buf()));
+                    actions.push(Action::AddFolder(group.kind, folder.to_path_buf()));
                     ui.close();
                 }
                 if ui.button(t("places.add_separator")).clicked() {
-                    actions.push(Action::AddSeparator);
+                    actions.push(Action::AddSeparator(group.kind));
                     ui.close();
                 }
             }
@@ -669,6 +718,9 @@ impl Sidebar {
                 actions.push(Action::NewTab(path.clone()));
             }
         }
+        if response.clicked() || response.secondary_clicked() || response.middle_clicked() {
+            self.focused = Some(entry.id);
+        }
         self.drag_source(&response, entry.id, can_move && !renaming_here);
         if can_move {
             slots.push(Slot {
@@ -791,6 +843,14 @@ impl Sidebar {
         let response = ui.put(rect, edit);
         if state.fresh {
             response.request_focus();
+            // The old name is selected, so typing replaces it.
+            let mut text = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(state.text.chars().count()),
+            );
+            text.cursor.set_char_range(Some(all));
+            text.store(ui.ctx(), id);
             state.fresh = false;
         }
         let (enter, escape) = ui.input(|i| {
@@ -809,16 +869,16 @@ impl Sidebar {
 
     // ---- drags ----
 
-    /// Folders dragged from a pane onto the favorites become favorites.
-    fn files_onto_favorites(&mut self, ui: &Ui, zones: &[Rect], actions: &mut Vec<Action>) {
+    /// Folders dragged from a pane onto a group of the user's folders go into it.
+    fn folders_onto_groups(&mut self, ui: &Ui, zones: &[(Kind, Rect)], actions: &mut Vec<Action>) {
         let ctx = ui.ctx();
         let Some(payload) = kit_dnd::payload(ctx) else {
             return;
         };
         let pointer = kit_dnd::pointer(ctx);
-        let Some(zone) = zones
+        let Some(&(kind, zone)) = zones
             .iter()
-            .find(|z| pointer.is_some_and(|p| z.contains(p)))
+            .find(|(_, z)| pointer.is_some_and(|p| z.contains(p)))
         else {
             return;
         };
@@ -847,14 +907,18 @@ impl Sidebar {
             zone.center(),
             Align2::CENTER_CENTER,
             tf(
-                "places.drop_favorite",
+                if kind == Kind::Remote {
+                    "places.drop_remote"
+                } else {
+                    "places.drop_favorite"
+                },
                 &[("count", &folders.len().to_string())],
             ),
             egui::TextStyle::Small.resolve(ui.style()),
             ui.visuals().text_color(),
         );
         if !ctx.input(|i| i.pointer.any_down()) {
-            actions.push(Action::AddFolders(folders));
+            actions.push(Action::AddFolders(kind, folders));
             kit_dnd::cancel(ctx);
         }
     }
@@ -959,18 +1023,20 @@ impl Sidebar {
                     changed = true;
                 }
                 Action::Remove(id) => changed |= self.places.remove(id),
-                Action::AddFolder(path) => changed |= self.add_favorite(path, &mut events),
-                Action::AddFolders(paths) => {
+                Action::AddFolder(kind, path) => {
+                    changed |= self.add_folder(kind, path, &mut events);
+                }
+                Action::AddFolders(kind, paths) => {
                     for path in paths {
-                        changed |= self.add_favorite(path, &mut events);
+                        changed |= self.add_folder(kind, path, &mut events);
                     }
                 }
                 Action::Mount(device) => events.push(SideEvent::Mount(device)),
                 Action::Unmount { volume, eject } => {
                     events.push(SideEvent::Unmount { volume, eject });
                 }
-                Action::AddSeparator => {
-                    self.places.add_separator();
+                Action::AddSeparator(kind) => {
+                    self.places.add_separator(kind);
                     changed = true;
                 }
                 Action::Move { id, kind, index } => {
@@ -987,8 +1053,8 @@ impl Sidebar {
         events
     }
 
-    fn add_favorite(&mut self, path: PathBuf, events: &mut Vec<SideEvent>) -> bool {
-        if self.places.add_favorite(path.clone(), None) {
+    fn add_folder(&mut self, kind: Kind, path: PathBuf, events: &mut Vec<SideEvent>) -> bool {
+        if self.places.add_folder(kind, path.clone(), None) {
             return true;
         }
         events.push(SideEvent::Message(tf(
@@ -1070,12 +1136,12 @@ mod tests {
     #[test]
     fn a_folder_is_a_favorite_once_and_the_user_is_told_otherwise() {
         let mut s = sidebar();
-        let events = s.apply(vec![Action::AddFolder("/data/a".into())]);
+        let events = s.apply(vec![Action::AddFolder(Kind::Favorites, "/data/a".into())]);
         assert!(events.is_empty());
-        let events = s.apply(vec![Action::AddFolders(vec![
-            "/data/a".into(),
-            "/data/b".into(),
-        ])]);
+        let events = s.apply(vec![Action::AddFolders(
+            Kind::Favorites,
+            vec!["/data/a".into(), "/data/b".into()],
+        )]);
         assert!(matches!(events.as_slice(), [SideEvent::Message(_)]));
         let paths: Vec<_> = favorites(&s).into_iter().map(|(_, p)| p).collect();
         assert_eq!(paths, [PathBuf::from("/data/a"), PathBuf::from("/data/b")]);
@@ -1084,11 +1150,10 @@ mod tests {
     #[test]
     fn moving_down_in_the_same_group_lands_before_the_wanted_place() {
         let mut s = sidebar();
-        s.apply(vec![Action::AddFolders(vec![
-            "/a".into(),
-            "/b".into(),
-            "/c".into(),
-        ])]);
+        s.apply(vec![Action::AddFolders(
+            Kind::Favorites,
+            vec!["/a".into(), "/b".into(), "/c".into()],
+        )]);
         let ids: Vec<u64> = favorites(&s).iter().map(|(id, _)| *id).collect();
         // "a" dropped on the line before the end of the list: after "c".
         s.apply(vec![Action::Move {
@@ -1120,6 +1185,42 @@ mod tests {
 
         let events = frame(&mut s, &ctx, click(at, egui::PointerButton::Middle));
         assert_eq!(events, [SideEvent::NewTab(PathBuf::from("/home/x"))]);
+    }
+
+    #[test]
+    fn the_entry_clicked_last_is_renamed_until_something_else_is_done() {
+        let mut s = sidebar();
+        let ctx = egui::Context::default();
+        let at = Pos2::new(80.0, 8.0 + ROW + ROW / 2.0);
+        frame(&mut s, &ctx, Vec::new());
+        assert!(!s.rename_focused(), "nothing was clicked yet");
+        frame(&mut s, &ctx, click(at, egui::PointerButton::Primary));
+        assert!(s.rename_focused());
+        let home = s.places.groups()[0].entries[0].id;
+        assert_eq!(s.renaming.as_ref().map(|r| r.id), Some(home));
+        // The old name is selected: what is typed takes its place.
+        frame(&mut s, &ctx, Vec::new());
+        frame(&mut s, &ctx, vec![egui::Event::Text("Mine".into())]);
+        assert_eq!(s.renaming.as_ref().map(|r| r.text.as_str()), Some("Mine"));
+
+        let arrow = egui::Event::Key {
+            key: egui::Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut s, &ctx, vec![arrow]);
+        assert!(!s.has_focus(), "a key of the list takes it away");
+        s.renaming = None;
+
+        frame(&mut s, &ctx, click(at, egui::PointerButton::Primary));
+        frame(
+            &mut s,
+            &ctx,
+            click(Pos2::new(900.0, 10.0), egui::PointerButton::Primary),
+        );
+        assert!(!s.has_focus(), "so does a press beside the sidebar");
     }
 
     #[test]
@@ -1240,10 +1341,13 @@ mod tests {
             ]
         );
         // A drive is never a favorite, and cannot be removed from the list.
-        let id = s.places.groups()[2].entries[1].id;
+        let id = s.places.groups()[3].entries[1].id;
         s.apply(vec![Action::Remove(id)]);
         assert_eq!(drives(&s).len(), 3);
-        s.apply(vec![Action::AddFolder("/run/media/me/STICK".into())]);
+        s.apply(vec![Action::AddFolder(
+            Kind::Favorites,
+            "/run/media/me/STICK".into(),
+        )]);
         assert_eq!(favorites(&s).len(), 1);
     }
 
@@ -1256,8 +1360,8 @@ mod tests {
         ]);
         s.apply(vec![Action::Toggle(Kind::Places)]);
         let ctx = egui::Context::default();
-        // Headers of the three groups, then the root and the card.
-        let card = Pos2::new(80.0, 8.0 + 3.0 * ROW + 2.0 * 6.0 + ROW + ROW / 2.0);
+        // Headers of the four groups, then the root and the card.
+        let card = Pos2::new(80.0, 8.0 + 4.0 * ROW + 3.0 * 6.0 + ROW + ROW / 2.0);
         frame(&mut s, &ctx, Vec::new());
         let mut events = frame(&mut s, &ctx, click(card, egui::PointerButton::Primary));
         events.extend(frame(&mut s, &ctx, Vec::new()));
@@ -1274,12 +1378,12 @@ mod tests {
             ]
         };
         s.set_volumes(list());
-        let id = s.places.groups()[2].entries[1].id;
+        let id = s.places.groups()[3].entries[1].id;
         s.apply(vec![Action::Hide(id)]);
         s.set_volumes(list());
-        assert!(s.places.groups()[2].entries[1].hidden);
+        assert!(s.places.groups()[3].entries[1].hidden);
         s.set_volumes(vec![]);
         s.set_volumes(list());
-        assert!(s.places.groups()[2].entries.iter().any(|e| e.hidden));
+        assert!(s.places.groups()[3].entries.iter().any(|e| e.hidden));
     }
 }

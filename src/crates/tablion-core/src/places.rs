@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths::one;
 
-/// The version of the file; a newer one is never overwritten.
-const VERSION: u32 = 1;
+/// The version of the file; a newer one is never overwritten. 2 added the remote group, which
+/// a program that only knows version 1 cannot read.
+const VERSION: u32 = 2;
 const GENERATIONS: usize = 2;
 
 /// Where an entry leads. The folders of the user are looked up when they are needed, because
@@ -82,15 +83,24 @@ pub enum Kind {
     Places,
     /// The user's own folders.
     Favorites,
+    /// Folders of the user that a synchronised source fills (the user says which by putting
+    /// them here). Works like the favorites.
+    Remote,
     /// The drives of the machine, listed by the program (not saved).
     Drives,
 }
 
 impl Kind {
+    /// Whether the user puts folders of their own into the group.
+    pub fn holds_folders(self) -> bool {
+        matches!(self, Self::Favorites | Self::Remote)
+    }
+
     pub fn name_key(self) -> &'static str {
         match self {
             Self::Places => "places.group.places",
             Self::Favorites => "places.group.favorites",
+            Self::Remote => "places.group.remote",
             Self::Drives => "places.group.drives",
         }
     }
@@ -196,6 +206,7 @@ impl Group {
             (Some(icon), _) => icon,
             (None, Kind::Places) => "place.star",
             (None, Kind::Favorites) => "tab.pin",
+            (None, Kind::Remote) => "place.cloud",
             (None, Kind::Drives) => "place.drive",
         }
     }
@@ -243,6 +254,14 @@ impl Default for Places {
                 Group {
                     id: 0,
                     kind: Kind::Favorites,
+                    expanded: true,
+                    hidden: false,
+                    icon: None,
+                    entries: Vec::new(),
+                },
+                Group {
+                    id: 0,
+                    kind: Kind::Remote,
                     expanded: true,
                     hidden: false,
                     icon: None,
@@ -316,9 +335,16 @@ impl Places {
             seen.push(g.kind);
             first
         });
-        for group in &fresh.groups {
+        for (at, group) in fresh.groups.iter().enumerate() {
             match self.groups.iter_mut().find(|g| g.kind == group.kind) {
-                None => self.groups.push(group.clone()),
+                // A group the file does not have yet comes behind the one before it.
+                None => {
+                    let before = at.checked_sub(1).and_then(|at| fresh.groups.get(at));
+                    let position = before
+                        .and_then(|b| self.groups.iter().position(|g| g.kind == b.kind))
+                        .map_or(self.groups.len(), |i| i + 1);
+                    self.groups.insert(position, group.clone());
+                }
                 Some(mine) if mine.kind == Kind::Places => {
                     for entry in &group.entries {
                         if !mine.entries.iter().any(|e| e.target == entry.target) {
@@ -406,9 +432,12 @@ impl Places {
             .find(|e| e.id == id)
     }
 
-    /// Adds a folder to the favorites at `index` (the end if none). A folder that is a
-    /// favorite already is not added twice; it comes back as `false`.
-    pub fn add_favorite(&mut self, path: PathBuf, index: Option<usize>) -> bool {
+    /// Puts a folder of the user into a group at `index` (or at the end). `false` if the
+    /// sidebar has it already.
+    pub fn add_folder(&mut self, kind: Kind, path: PathBuf, index: Option<usize>) -> bool {
+        if !kind.holds_folders() {
+            return false;
+        }
         let exists = self
             .groups
             .iter()
@@ -419,7 +448,7 @@ impl Places {
             return false;
         }
         let id = self.fresh_id();
-        let Some(group) = self.group_mut(Kind::Favorites) else {
+        let Some(group) = self.group_mut(kind) else {
             return false;
         };
         let mut entry = Entry::place(Target::Path { path });
@@ -432,10 +461,13 @@ impl Places {
         true
     }
 
-    /// Adds a separator line to the favorites.
-    pub fn add_separator(&mut self) {
+    /// Adds a separator line to a group of the user's folders.
+    pub fn add_separator(&mut self, kind: Kind) {
+        if !kind.holds_folders() {
+            return;
+        }
         let id = self.fresh_id();
-        if let Some(group) = self.group_mut(Kind::Favorites) {
+        if let Some(group) = self.group_mut(kind) {
             let mut entry = Entry::separator();
             entry.id = id;
             group.entries.push(entry);
@@ -533,13 +565,13 @@ impl Places {
         if source.kind == Kind::Drives {
             return false;
         }
-        // System places stay among the system's, the user's may go to either group.
+        // System places stay among the system's, the user's may go to any group.
         let Some(entry) = source.entries.iter().find(|e| e.id == id).cloned() else {
             return false;
         };
         if kind == Kind::Places && entry.is_custom() {
             // Allowed: a favorite may live among the places.
-        } else if kind == Kind::Favorites && !entry.is_custom() && !entry.is_separator() {
+        } else if kind.holds_folders() && !entry.is_custom() && !entry.is_separator() {
             return false;
         }
         if let Some(source) = self.groups.get_mut(from) {

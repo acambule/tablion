@@ -1159,6 +1159,7 @@ impl Tablion {
             "data.legacy.done",
             &[
                 ("favorites", &setup.favorites.to_string()),
+                ("remote", &setup.remote.to_string()),
                 ("settings", &count.to_string()),
                 ("left", &setup.left_out.to_string()),
             ],
@@ -1827,6 +1828,7 @@ impl Application for Tablion {
                     .collect(),
             );
         }
+        self.sidebar.keep_focus_if_drawn();
         let effects = self.desk(&ui.ctx().clone()).show(ui);
         self.handle(effects, cx);
     }
@@ -1846,6 +1848,10 @@ impl Application for Tablion {
     fn enabled(&self, command: &str) -> Option<bool> {
         if command == "job.panel" || command == "job.cancel" {
             return Some(self.jobs.as_ref().is_some_and(Jobs::has_active));
+        }
+        // F2 on the entry of the sidebar that was clicked last.
+        if command == "file.rename" && self.sidebar.has_focus() {
+            return Some(true);
         }
         let desk = self.desk.as_ref()?;
         if command == "file.paste" {
@@ -1870,6 +1876,10 @@ impl Application for Tablion {
     }
 
     fn run(&mut self, command: &str, cx: &mut Context<'_>) -> bool {
+        if command == "file.rename" && self.sidebar.rename_focused() {
+            return true;
+        }
+        self.sidebar.blur();
         if command == "job.cancel" {
             if let Some(jobs) = self.jobs.as_mut() {
                 jobs.cancel_all();

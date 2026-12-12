@@ -9,6 +9,7 @@ use kit_app::{t, tf};
 use kit_xdg::{Catalog, Dirs};
 use tablion_core::desktop::{FOLDER_TYPE, ID};
 
+use crate::changelog::{self, Line};
 use crate::identity::IDENTITY;
 use crate::licenses::{COMPONENTS, Component, GROUPS};
 
@@ -99,12 +100,21 @@ pub enum Action {
     MakeDefault,
 }
 
+/// What the dialog shows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Main,
+    Licenses,
+    Changelog,
+}
+
 /// The state of the dialog.
 #[derive(Default)]
 pub struct About {
     facts: Option<Facts>,
     icon: Option<TextureHandle>,
-    licenses: bool,
+    page: Page,
     /// The frame the dialog was drawn last.
     drawn: Option<u64>,
 }
@@ -116,7 +126,7 @@ impl About {
         let opened = self.drawn.is_none_or(|last| now > last + 1);
         self.drawn = Some(now);
         if opened {
-            self.licenses = false;
+            self.page = Page::Main;
         }
         opened
     }
@@ -127,8 +137,13 @@ impl About {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        if self.licenses {
-            return self.license_view(ui);
+        match self.page {
+            Page::Main => {}
+            Page::Licenses => return self.license_view(ui),
+            Page::Changelog => {
+                changelog_view(ui);
+                return None;
+            }
         }
         let mut action = None;
         if self.icon.is_none()
@@ -171,9 +186,14 @@ impl About {
                 }
                 ui.add_space(12.0);
                 ui.label(t("about.license"));
-                if ui.add(kit_app::push_button(t("about.licenses"))).clicked() {
-                    self.licenses = true;
-                }
+                ui.horizontal(|ui| {
+                    if ui.add(kit_app::push_button(t("about.licenses"))).clicked() {
+                        self.page = Page::Licenses;
+                    }
+                    if ui.add(kit_app::push_button(t("about.changelog"))).clicked() {
+                        self.page = Page::Changelog;
+                    }
+                });
             });
         });
         ui.add_space(24.0);
@@ -213,10 +233,10 @@ impl About {
         action
     }
 
-    /// The buttons left of "Close": back from the license texts.
+    /// The buttons left of "Close": back from the license texts or the change log.
     pub fn actions(&mut self, ui: &mut egui::Ui) {
-        if self.licenses && ui.add(kit_app::push_button(t("about.back"))).clicked() {
-            self.licenses = false;
+        if self.page != Page::Main && ui.add(kit_app::push_button(t("about.back"))).clicked() {
+            self.page = Page::Main;
             ui.ctx().request_repaint();
         }
     }
@@ -228,7 +248,7 @@ impl About {
         ui.label(t("about.licenses.intro"));
         ui.add_space(12.0);
         let mut action = None;
-        let height = (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 450.0);
+        let height = list_height(ui);
         egui::ScrollArea::both()
             .id_salt("about.licenses")
             .max_height(height)
@@ -249,6 +269,50 @@ impl About {
             });
         action
     }
+}
+
+/// The room of a list below its heading.
+fn list_height(ui: &egui::Ui) -> f32 {
+    (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 450.0)
+}
+
+/// One heading per version; the newest is open.
+fn changelog_view(ui: &mut egui::Ui) {
+    ui.label(RichText::new(t("about.changelog")).heading());
+    ui.add_space(12.0);
+    let height = list_height(ui);
+    egui::ScrollArea::vertical()
+        .id_salt("about.changelog")
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (n, version) in changelog::versions().iter().enumerate() {
+                let title = tf("welcome.version", &[("version", version.title)]);
+                egui::CollapsingHeader::new(RichText::new(title).strong())
+                    .id_salt(version.title)
+                    .default_open(n == 0)
+                    .show(ui, |ui| {
+                        for line in &version.lines {
+                            match line {
+                                Line::Heading(text) => {
+                                    ui.add_space(8.0);
+                                    ui.label(RichText::new(*text).strong());
+                                }
+                                Line::Change(text) => {
+                                    ui.horizontal_top(|ui| {
+                                        ui.label("\u{2022}");
+                                        ui.add(egui::Label::new(*text).wrap());
+                                    });
+                                }
+                                Line::Text(text) => {
+                                    ui.label(*text);
+                                }
+                            }
+                        }
+                    });
+                ui.add_space(4.0);
+            }
+        });
 }
 
 /// A component with its license, what it is for, and its texts.

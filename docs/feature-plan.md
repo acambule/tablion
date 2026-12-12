@@ -281,9 +281,17 @@ Reihenfolge:
 
 Damit ist Phase 9 umgesetzt. Offen bleiben die farbige Darstellung und Kennzeichnung farbiger Pakete.
 
-### Nicht im Umfang: Remote
+### Phase 10 – Remote
 
-OneDrive, Remote-Clouds, Dateizuordnungen für Remote-Dateien und die Office-Web-Bearbeitung werden vorerst weder gebaut noch vorbereitet. `Location` bleibt ein Enum, damit sich der Bereich später ergänzen lässt. Eingebundene Netzlaufwerke (NFS, SMB, FUSE) sind normale lokale Pfade und bleiben unterstützt.
+Ordner aus Quellen, die ein anderes Programm synchronisiert (OneDrive, Dropbox u. a.). Die Schritte werden einzeln besprochen; ob Tablion später mehr damit macht, ist offen.
+
+1. Gruppe „Remote“ in der Seitenleiste mit eigenem Symbol. Sie funktioniert wie die Favoriten; welche Ordner hineinkommen, entscheidet der Benutzer.
+
+**Stand (12.12.2026), Schritt 1:** Die Gruppe steht zwischen „Favoriten“ und „Laufwerke“ (Symbol Wolke): aktuellen Ordner hinzufügen, Ordner aus einem Bereich hineinziehen, Trennlinien, sortieren, umbenennen, Symbol wählen, ausblenden; Einträge lassen sich zwischen Favoriten und Remote ziehen. Ein Ordner steht nur einmal in der Seitenleiste. `places.json` hat Version 2; eine vorhandene Datei bekommt die Gruppe, eine ältere Tablion-Version überschreibt die neue Datei nicht. Die Übernahme aus der Python-Version legt die Ordner der Gruppe „Cloud“ hier ab. Ohne Kit-Änderung. **Geprüft** mit Tests und einem Bild ohne Fenster; **nicht** im echten Fenster.
+
+Weiterhin nicht im Umfang: eigene Verbindungen zu Remote-Diensten, Dateizuordnungen für Remote-Dateien und die Office-Web-Bearbeitung. Eingebundene Netzlaufwerke (NFS, SMB, FUSE) sind normale lokale Pfade und bleiben unterstützt.
+
+Kleinere offene Punkte aus den früheren Phasen stehen in [offene-punkte.md](offene-punkte.md), die Änderungen je Version in [CHANGELOG.md](../CHANGELOG.md).
 
 ## 5. Paritätsliste Einstellungen
 

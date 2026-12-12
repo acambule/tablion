@@ -24,9 +24,9 @@ fn navigator() -> String {
 }
 
 #[test]
-fn the_old_sidebar_keeps_its_system_places_and_turns_its_own_folders_into_favorites() {
-    let (places, favorites, left_out) = places_from_navigator(&navigator()).unwrap();
-    assert_eq!((favorites, left_out), (3, 2));
+fn the_old_sidebar_keeps_its_places_and_its_cloud_folders_become_remote_ones() {
+    let (places, folders, left_out) = places_from_navigator(&navigator()).unwrap();
+    assert_eq!((folders, left_out), ((2, 1), 2));
     let group = |kind| places.groups().iter().find(|g| g.kind == kind).unwrap();
 
     let system = group(Kind::Places);
@@ -40,20 +40,18 @@ fn the_old_sidebar_keeps_its_system_places_and_turns_its_own_folders_into_favori
     assert_eq!(system.entries[2].label.as_deref(), Some("Meine Arbeit"));
 
     let favorites = group(Kind::Favorites);
-    let paths: Vec<_> = favorites
-        .entries
-        .iter()
-        .map(|e| match &e.target {
-            Some(Target::Path { path }) => path.to_str().unwrap().to_owned(),
-            _ => "—".to_owned(),
-        })
-        .collect();
-    // The folder of "Places" first, a line between, the folders of "Cloud" after; a folder that
-    // is in both is there once.
-    assert_eq!(
-        paths,
-        ["/mnt/w/WORKSPACE", "/mnt/w/BUERO", "—", "/home/u/Dropbox"]
-    );
+    let paths = |g: &tablion_core::Group| -> Vec<String> {
+        g.entries
+            .iter()
+            .map(|e| match &e.target {
+                Some(Target::Path { path }) => path.to_str().unwrap().to_owned(),
+                _ => "—".to_owned(),
+            })
+            .collect()
+    };
+    assert_eq!(paths(favorites), ["/mnt/w/WORKSPACE", "/mnt/w/BUERO"]);
+    // A folder that is in both is a favorite only.
+    assert_eq!(paths(group(Kind::Remote)), ["/home/u/Dropbox"]);
     assert_eq!(
         favorites.entries[0].label, None,
         "the name is the folder's own"
@@ -125,7 +123,7 @@ fn the_files_are_read_from_a_folder_and_a_missing_file_is_skipped() {
     std::fs::write(dir.join("navigator.json"), navigator()).unwrap();
     let setup = read_dir(&dir).unwrap();
     assert!(setup.places.is_some() && setup.settings.is_none());
-    assert_eq!(setup.favorites, 3);
+    assert_eq!((setup.favorites, setup.remote), (2, 1));
     std::fs::write(dir.join("editor_settings.json"), "{broken").unwrap();
     assert!(
         read_dir(&dir)

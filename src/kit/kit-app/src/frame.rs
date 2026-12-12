@@ -257,6 +257,7 @@ impl<A: Application> CommandState for State<'_, A> {
         }
         match id {
             "app.toggleActivityBar" => self.app.activity_bar(),
+            "app.toggleBottomPanel" => has_bottom_panel(self.layout),
             "app.closeTab" | "app.closeAllTabs" => self.tabs > 0,
             "app.nextTab" | "app.previousTab" => self.tabs > 1,
             _ => {
@@ -618,14 +619,16 @@ impl<A: Application> KitApp<A> {
                     .important(true),
             );
         }
-        items.set(
-            StatusItem::new("bottom", StatusSide::Right)
-                .order(-10)
-                .text(t("status.bottom"))
-                .tooltip(t("status.bottom_tip"))
-                .command("app.toggleBottomPanel")
-                .active(self.layout.is_visible(Container::Bottom)),
-        );
+        if has_bottom_panel(&self.layout) {
+            items.set(
+                StatusItem::new("bottom", StatusSide::Right)
+                    .order(-10)
+                    .text(t("status.bottom"))
+                    .tooltip(t("status.bottom_tip"))
+                    .command("app.toggleBottomPanel")
+                    .active(self.layout.is_visible(Container::Bottom)),
+            );
+        }
         items.set(
             StatusItem::new("language", StatusSide::Right)
                 .order(10)
@@ -1273,6 +1276,12 @@ pub(crate) fn default_layout(app: &dyn Application) -> DockLayout {
             .expect("the panels of the application fit their containers");
     }
     layout
+}
+
+/// Whether there is a panel below, shown or hidden. Without one there is nothing to switch on
+/// and off there.
+fn has_bottom_panel(layout: &DockLayout) -> bool {
+    !layout.tools_of(Container::Bottom).is_empty()
 }
 
 /// The icon of a command of the kit in the ribbon; commands without one show text only.

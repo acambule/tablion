@@ -3,6 +3,7 @@
 mod about;
 mod application;
 mod batch;
+mod changelog;
 mod desk;
 mod fileops;
 mod identity;

@@ -46,7 +46,10 @@ fn the_user_dirs_file_is_read_and_missing_names_fall_back() {
 fn a_first_start_has_the_places_and_hides_media_folders() {
     let p = Places::default();
     let kinds: Vec<Kind> = p.groups().iter().map(|g| g.kind).collect();
-    assert_eq!(kinds, [Kind::Places, Kind::Favorites, Kind::Drives]);
+    assert_eq!(
+        kinds,
+        [Kind::Places, Kind::Favorites, Kind::Remote, Kind::Drives]
+    );
     let places = &p.groups()[0].entries;
     assert!(places.iter().any(|e| e.target == Some(Target::Trash)));
     assert!(
@@ -65,9 +68,9 @@ fn a_first_start_has_the_places_and_hides_media_folders() {
 #[test]
 fn favorites_are_added_once_renamed_and_removed() {
     let mut p = Places::default();
-    assert!(p.add_favorite(PathBuf::from("/data/a"), None));
-    assert!(!p.add_favorite(PathBuf::from("/data/a"), None));
-    assert!(p.add_favorite(PathBuf::from("/data/b"), Some(0)));
+    assert!(p.add_folder(Kind::Favorites, PathBuf::from("/data/a"), None));
+    assert!(!p.add_folder(Kind::Favorites, PathBuf::from("/data/a"), None));
+    assert!(p.add_folder(Kind::Favorites, PathBuf::from("/data/b"), Some(0)));
     let order: Vec<_> = favorites(&p).iter().map(|e| e.target.clone()).collect();
     assert_eq!(order, [Some(path("/data/b")), Some(path("/data/a"))]);
 
@@ -100,8 +103,8 @@ fn a_system_place_can_be_hidden_but_not_removed() {
 #[test]
 fn entries_move_within_and_between_groups_but_system_places_stay() {
     let mut p = Places::default();
-    p.add_favorite(PathBuf::from("/a"), None);
-    p.add_favorite(PathBuf::from("/b"), None);
+    p.add_folder(Kind::Favorites, PathBuf::from("/a"), None);
+    p.add_folder(Kind::Favorites, PathBuf::from("/b"), None);
     let b = favorites(&p)[1].id;
     assert!(p.move_entry(b, Kind::Favorites, 0));
     assert_eq!(favorites(&p)[0].id, b);
@@ -125,8 +128,8 @@ fn entries_move_within_and_between_groups_but_system_places_stay() {
 #[test]
 fn the_sidebar_survives_a_round_trip_without_the_drives() {
     let mut p = Places::default();
-    p.add_favorite(PathBuf::from("/data/a"), None);
-    p.add_separator();
+    p.add_folder(Kind::Favorites, PathBuf::from("/data/a"), None);
+    p.add_separator(Kind::Favorites);
     p.set_drives(vec![
         (path("/"), "place.drive"),
         (path("/mnt/x"), "place.usb"),
@@ -141,27 +144,27 @@ fn the_sidebar_survives_a_round_trip_without_the_drives() {
     assert!(!back.groups()[0].expanded);
     assert_eq!(favorites(&back).len(), 2);
     assert!(favorites(&back)[1].is_separator());
-    assert!(back.groups()[2].entries.is_empty());
+    assert!(back.groups()[3].entries.is_empty());
 }
 
 #[test]
 fn the_drives_keep_the_names_the_user_gave() {
     let mut p = Places::default();
     p.set_drives(vec![(path("/mnt/x"), "place.usb")]);
-    let id = p.groups()[2].entries[0].id;
+    let id = p.groups()[3].entries[0].id;
     p.rename(id, "Backup");
     p.set_drives(vec![
         (path("/mnt/y"), "place.drive"),
         (path("/mnt/x"), "place.usb"),
     ]);
-    let second = &p.groups()[2].entries[1];
+    let second = &p.groups()[3].entries[1];
     assert_eq!((second.id, second.label.as_deref()), (id, Some("Backup")));
 }
 
 #[test]
 fn a_file_with_a_missing_group_is_repaired_and_a_newer_one_is_refused() {
     let p = Places::from_json(r#"{ "version": 1, "groups": [] }"#).unwrap();
-    assert_eq!(p.groups().len(), 3);
+    assert_eq!(p.groups().len(), 4);
     let p = Places::from_json(
         r#"{ "version": 1, "groups": [ { "kind": "places", "expanded": true, "entries": [ { "target": { "kind": "home" } } ] } ] }"#,
     )
@@ -184,7 +187,7 @@ fn the_store_keeps_a_damaged_file_and_never_saves_over_a_newer_one() {
     assert_eq!(store.load().0, Places::default());
 
     let mut p = Places::default();
-    p.add_favorite(PathBuf::from("/data/a"), None);
+    p.add_folder(Kind::Favorites, PathBuf::from("/data/a"), None);
     store.write(&p.to_json()).unwrap();
     let (back, may_save) = store.load();
     assert!(may_save);
@@ -212,13 +215,13 @@ fn what_the_user_set_for_a_drive_survives_a_restart_and_an_unplugged_drive() {
         (path("/mnt/x"), "place.usb"),
         (path("/mnt/y"), "place.drive"),
     ]);
-    let x = p.groups()[2].entries[0].id;
+    let x = p.groups()[3].entries[0].id;
     p.rename(x, "Backup");
-    p.set_hidden(p.groups()[2].entries[1].id, true);
+    p.set_hidden(p.groups()[3].entries[1].id, true);
 
     // Unplugged: the entry is kept, out of sight.
     p.set_drives(vec![(path("/mnt/y"), "place.drive")]);
-    let drives = &p.groups()[2].entries;
+    let drives = &p.groups()[3].entries;
     assert_eq!(drives.len(), 2);
     assert!(
         drives
@@ -228,13 +231,13 @@ fn what_the_user_set_for_a_drive_survives_a_restart_and_an_unplugged_drive() {
 
     // After a restart nothing is there until the drives are listed.
     let mut back = Places::from_json(&p.to_json()).unwrap();
-    assert_eq!(back.groups()[2].entries.len(), 2);
-    assert!(back.groups()[2].entries.iter().all(|e| e.absent));
+    assert_eq!(back.groups()[3].entries.len(), 2);
+    assert!(back.groups()[3].entries.iter().all(|e| e.absent));
     back.set_drives(vec![
         (path("/mnt/x"), "place.usb"),
         (path("/mnt/z"), "place.drive"),
     ]);
-    let drives = &back.groups()[2].entries;
+    let drives = &back.groups()[3].entries;
     assert_eq!(drives[0].label.as_deref(), Some("Backup"));
     assert!(!drives[0].absent);
     assert_eq!(drives[0].icon_name(), "place.usb");
@@ -255,4 +258,36 @@ fn the_icon_of_a_heading_is_saved_only_when_the_user_chose_one() {
     assert_eq!(drives.map(Group::icon_name), Some("place.home"));
     places.set_group_icon(Kind::Drives, None);
     assert_eq!(places.to_json(), plain);
+}
+
+#[test]
+fn a_sidebar_from_before_the_remote_group_gets_it_in_front_of_the_drives() {
+    let old = r#"{ "version": 1, "groups": [
+        { "kind": "places", "expanded": true, "entries": [] },
+        { "kind": "favorites", "expanded": true, "entries": [] },
+        { "kind": "drives", "expanded": true, "entries": [] } ] }"#;
+    let places = Places::from_json(old).unwrap();
+    let kinds: Vec<Kind> = places.groups().iter().map(|g| g.kind).collect();
+    assert_eq!(
+        kinds,
+        [Kind::Places, Kind::Favorites, Kind::Remote, Kind::Drives]
+    );
+}
+
+#[test]
+fn the_remote_group_takes_folders_like_the_favorites() {
+    let mut places = Places::default();
+    assert!(places.add_folder(Kind::Favorites, PathBuf::from("/data/a"), None));
+    assert!(places.add_folder(Kind::Remote, PathBuf::from("/data/b"), None));
+    assert!(
+        !places.add_folder(Kind::Remote, PathBuf::from("/data/a"), None),
+        "a folder is in the sidebar once"
+    );
+    assert!(!places.add_folder(Kind::Drives, PathBuf::from("/data/c"), None));
+    let favorite = favorites(&places)[0].id;
+    let home = places.groups()[0].entries[0].id;
+    assert!(places.move_entry(favorite, Kind::Remote, 0));
+    assert!(!places.move_entry(home, Kind::Remote, 0));
+    assert!(favorites(&places).is_empty());
+    assert_eq!(places.groups()[2].entries.len(), 2);
 }

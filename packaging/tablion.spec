@@ -56,7 +56,7 @@ install -D -m 0644 packaging/tablion.desktop %{buildroot}%{_datadir}/application
 %files
 %license LICENSE
 %license packaging/THIRD-PARTY-LICENSES.txt
-%doc README.md
+%doc README.md CHANGELOG.md CHANGELOG.en.md
 %{_bindir}/tablion
 %{_datadir}/applications/tablion.desktop
 

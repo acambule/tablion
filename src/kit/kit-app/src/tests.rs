@@ -618,6 +618,22 @@ impl Application for NoBar {
 }
 
 #[test]
+fn without_a_panel_below_there_is_no_button_and_no_command_for_it() {
+    let ctx = egui::Context::default();
+    let mut kit = KitApp::new(IDENTITY, NoBar, Paths::default());
+    assert!(kit.status_items().get("bottom").is_none());
+    let visible = kit.layout.is_visible(kit_layout::Container::Bottom);
+    kit.execute("app.toggleBottomPanel", &ctx);
+    ctx.run_ui(egui::RawInput::default(), |ui| kit.frame(ui))
+        .textures_delta
+        .clear();
+    assert_eq!(
+        kit.layout.is_visible(kit_layout::Container::Bottom),
+        visible
+    );
+}
+
+#[test]
 fn an_application_can_do_without_the_activity_bar() {
     let mut kit = KitApp::new(IDENTITY, NoBar, Paths::default());
     let ctx = egui::Context::default();
