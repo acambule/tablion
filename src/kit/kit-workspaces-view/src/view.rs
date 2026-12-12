@@ -809,9 +809,8 @@ impl WorkspacesView {
             Some(tab) => host.pane_ui(&mut child, group.id, slot, tab, focused),
             None => host.empty_pane_ui(&mut child, group.id, slot),
         }
-        let pressed_in = ui.input(|i| {
-            i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|p| rect.contains(p))
-        });
+        let pressed_in =
+            ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(rect);
         if pressed_in && !(focused && group.id == ws.active_id()) {
             events.push(Event::FocusPane(group.id, slot));
         }

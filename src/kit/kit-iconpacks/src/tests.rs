@@ -8,6 +8,13 @@ use crate::{AddError, DOWNLOADS, Download, Library, Page};
 
 const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#;
 
+/// The chosen mapping is one for the whole program: tests that set it take turns.
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A folder of its own in the temp folder, gone again at the end.
 struct Temp(PathBuf);
 
@@ -150,6 +157,7 @@ fn wait(page: &mut Page) {
 
 #[test]
 fn the_chosen_pack_draws_the_interface_after_apply_and_is_remembered() {
+    let _turn = turn();
     let temp = Temp::new("page");
     let source = temp.source("page-pack");
     temp.file("page-pack/mapping.jsonc", r#"{ "test.page": "star" }"#);
@@ -181,6 +189,7 @@ fn the_chosen_pack_draws_the_interface_after_apply_and_is_remembered() {
 
 #[test]
 fn an_edited_mapping_is_applied_and_written() {
+    let _turn = turn();
     let temp = Temp::new("edit");
     let ctx = egui::Context::default();
     let mut page = Page::new(temp.library());
@@ -326,6 +335,7 @@ fn a_downloaded_archive_is_checked_before_it_is_taken() {
 
 #[test]
 fn a_shipped_mapping_makes_a_pack_fit_for_the_interface() {
+    let _turn = turn();
     let temp = Temp::new("shipped");
     let ctx = egui::Context::default();
     let mut page = Page::new(temp.library());

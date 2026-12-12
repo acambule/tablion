@@ -111,6 +111,8 @@ struct ContextMenu {
     paths: Vec<PathBuf>,
     /// The programs for `paths`; `None` while they are looked up.
     apps: Option<Vec<AppChoice>>,
+    /// It has been told to egui as an open popup, which also keeps what lies behind it still.
+    shown: bool,
 }
 
 /// One line of the context menu.
@@ -1462,7 +1464,12 @@ impl Pane {
             out.push(PaneEvent::OpenWithList(paths.clone()));
             None
         };
-        self.menu = Some(ContextMenu { pos, paths, apps });
+        self.menu = Some(ContextMenu {
+            pos,
+            paths,
+            apps,
+            shown: false,
+        });
     }
 
     /// The programs for these files have been found: the menu shows them if it is still about
@@ -1581,22 +1588,28 @@ impl Pane {
 
     /// The menu of the secondary button: it only hands commands to the application.
     fn context_menu(&mut self, ui: &mut Ui, out: &mut Vec<PaneEvent>) {
-        let Some(menu) = self.menu.as_ref() else {
+        let id = ui.id().with("context-menu");
+        let Some(menu) = self.menu.as_mut() else {
             return;
         };
+        if !std::mem::replace(&mut menu.shown, true) {
+            egui::Popup::open_id(ui.ctx(), id);
+        } else if !egui::Popup::is_id_open(ui.ctx(), id) {
+            // Closed by a click beside it, by Escape or by another menu.
+            self.menu = None;
+            return;
+        }
         let (pos, paths) = (menu.pos, menu.paths.clone());
         let apps = menu.apps.clone();
         let items = self.menu_items();
         let mut chosen: Option<&'static str> = None;
         let mut program: Option<String> = None;
-        let mut open = true;
         let hidden = self.show_hidden;
-        let id = ui.id().with("context-menu");
         let popup = egui::Popup::new(id, ui.ctx().clone(), pos, ui.layer_id())
             .kind(egui::PopupKind::Menu)
             .layout(Layout::top_down_justified(Align::Min))
             .style(kit_app::menu_style)
-            .open_bool(&mut open);
+            .open_memory(None);
         popup.show(|ui| {
             ui.set_min_width(190.0);
             for item in &items {
@@ -1683,7 +1696,8 @@ impl Pane {
         if let Some(app) = program {
             out.push(PaneEvent::OpenWith { app, paths });
         }
-        if chosen.is_some() || picked || !open {
+        if chosen.is_some() || picked {
+            egui::Popup::close_id(ui.ctx(), id);
             self.menu = None;
         }
     }
@@ -1795,6 +1809,7 @@ mod tests {
             name: "A".into(),
         }];
         pane.menu = Some(ContextMenu {
+            shown: false,
             pos: egui::pos2(0.0, 0.0),
             paths: vec![PathBuf::from("/x")],
             apps: None,

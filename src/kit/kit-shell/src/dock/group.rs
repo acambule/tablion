@@ -271,9 +271,7 @@ fn group(ui: &mut Ui, cx: &mut Cx<'_>, container: Container, g: &TabGroup, rect:
     }
 
     // A press anywhere in the group gives it the focus.
-    let pressed_in = ui.input(|i| {
-        i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|p| rect.contains(p))
-    });
+    let pressed_in = ui.input(|i| i.pointer.primary_pressed()) && ui.rect_contains_pointer(rect);
     if pressed_in && !focused {
         cx.actions.push(Action::Focus(g.id));
     }

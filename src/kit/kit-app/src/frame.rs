@@ -1114,6 +1114,13 @@ impl<A: Application> KitApp<A> {
             });
         }
 
+        // What an open menu leaves free starts below the menu bar.
+        let shield_top = if menu_bar {
+            ui.available_rect_before_wrap().min.y
+        } else {
+            ctx.content_rect().min.y
+        };
+
         if self.ribbon {
             let bar = RibbonBar {
                 ribbon: &self.ribbon_def,
@@ -1241,6 +1248,7 @@ impl<A: Application> KitApp<A> {
         self.discard_closed_module_tabs();
         self.show_overlays(&ctx);
         self.show_dialog(&ctx);
+        crate::shield::popup_shield(&ctx, shield_top);
         self.apply_requests();
         self.run_commands(&ctx);
     }

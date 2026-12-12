@@ -101,8 +101,8 @@ pub(crate) fn hover_fill(ui: &Ui) -> Color32 {
         .gamma_multiply(0.7)
 }
 
-/// Whether the pointer is over `rect` and over the visible part of the list.
+/// Whether the pointer is over `rect` and over the visible part of the list, with no dialog or
+/// menu in between.
 pub(crate) fn pointer_over(ui: &Ui, rect: Rect) -> bool {
-    ui.input(|i| i.pointer.hover_pos())
-        .is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p))
+    ui.rect_contains_pointer(rect)
 }

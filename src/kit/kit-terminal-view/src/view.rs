@@ -219,6 +219,10 @@ pub(crate) fn show(ui: &mut egui::Ui, tab: &mut Tab, style: &Style) -> Actions {
                     pressed,
                     modifiers,
                 } if grid.contains(*pos) || !*pressed => {
+                    // A press on a dialog or a menu above the terminal is not one for it.
+                    if *pressed && ui.ctx().layer_id_at(*pos) != Some(ui.layer_id()) {
+                        continue;
+                    }
                     let b = match button {
                         PointerButton::Primary => Button::Left,
                         PointerButton::Middle => Button::Middle,
@@ -242,7 +246,9 @@ pub(crate) fn show(ui: &mut egui::Ui, tab: &mut Tab, style: &Style) -> Actions {
                         mods: mods_of(*modifiers),
                     });
                 }
-                Event::PointerMoved(pos) if grid.contains(*pos) => {
+                Event::PointerMoved(pos)
+                    if grid.contains(*pos) && ui.ctx().layer_id_at(*pos) == Some(ui.layer_id()) =>
+                {
                     let (col, row) = cell_of(*pos);
                     term.mouse(MouseEvent {
                         button: tab.mouse_down.unwrap_or(Button::None),

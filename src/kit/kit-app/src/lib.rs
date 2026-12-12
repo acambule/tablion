@@ -16,6 +16,7 @@ mod run;
 mod session;
 mod settings;
 mod settings_dialog;
+mod shield;
 mod themes;
 mod unsaved;
 
