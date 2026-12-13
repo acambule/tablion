@@ -29,6 +29,19 @@ Cargo läuft in `src/` (`cd src`). Die Build-Ausgabe liegt in `src/dist/`.
 - Code und Kommentare Englisch, Dokumentation Deutsch.
 - Menü, Ribbon, Kürzel und Statusleiste legen nur Kommando-IDs in eine Warteschlange.
 
+## Version
+
+Die Version von Tablion steht in `src/Cargo.toml` (`[workspace.package]`). Die Versionen der Kit-Crates sind davon unabhängig.
+
+| Stelle | Wann |
+| --- | --- |
+| Dritte (1.0.**1**) | Bugfixes und kleinere Änderungen |
+| Mittlere (1.**1**.0) | Neue Features oder größere Änderungen |
+| Erste (**2**.0.0) | Nie automatisch, nur nach Absprache mit dem Nutzer. Sie ist eher ein „Marketing“-Wert, der sich aus vielen mittleren und kleinen Änderungen ergibt; auch Breaking Changes sprechen vermutlich dafür |
+
+- Erhöht wird einmal je abgeschlossenem Änderungspaket, nicht je einzelner Änderung. Die höchste zutreffende Stelle zählt, die Stellen rechts davon werden 0.
+- Zur neuen Version gehört ein neuer Abschnitt in beiden Changelogs, dazu in `packaging/tablion.spec` der Ersatzwert bei `Version:` und ein Eintrag unter `%changelog`.
+
 ## Prüfen
 
 ```sh

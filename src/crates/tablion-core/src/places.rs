@@ -119,6 +119,9 @@ pub struct Entry {
     /// An icon the user chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// A color the user chose for the icon, as `"#rrggbb"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
     /// The icon of the kind of drive, until the user chooses one.
@@ -140,6 +143,7 @@ impl Entry {
             target: Some(target),
             label: None,
             icon: None,
+            color: None,
             hidden: false,
             base_icon: "",
             absent: false,
@@ -152,6 +156,7 @@ impl Entry {
             target: None,
             label: None,
             icon: None,
+            color: None,
             hidden: false,
             base_icon: "",
             absent: false,
@@ -164,7 +169,7 @@ impl Entry {
 
     /// Whether the user changed anything about this entry.
     fn is_customized(&self) -> bool {
-        self.label.is_some() || self.icon.is_some() || self.hidden
+        self.label.is_some() || self.icon.is_some() || self.color.is_some() || self.hidden
     }
 
     /// Whether the user made this entry (it can be removed, the system's can only be hidden).
@@ -194,6 +199,9 @@ pub struct Group {
     /// The icon the user chose for the heading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// A color the user chose for that icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// Not saved for the drives: the program lists them.
     #[serde(default)]
     pub entries: Vec<Entry>,
@@ -240,6 +248,7 @@ impl Default for Places {
                     expanded: true,
                     hidden: false,
                     icon: None,
+                    color: None,
                     entries: vec![
                         place(Target::Home),
                         place(Target::Desktop),
@@ -257,6 +266,7 @@ impl Default for Places {
                     expanded: true,
                     hidden: false,
                     icon: None,
+                    color: None,
                     entries: Vec::new(),
                 },
                 Group {
@@ -265,6 +275,7 @@ impl Default for Places {
                     expanded: true,
                     hidden: false,
                     icon: None,
+                    color: None,
                     entries: Vec::new(),
                 },
                 Group {
@@ -273,6 +284,7 @@ impl Default for Places {
                     expanded: true,
                     hidden: false,
                     icon: None,
+                    color: None,
                     entries: Vec::new(),
                 },
             ],
@@ -504,6 +516,13 @@ impl Places {
         }
     }
 
+    /// A color for the icon of the entry; `None` for the usual one.
+    pub fn set_color(&mut self, id: u64, color: Option<&str>) {
+        if let Some(entry) = self.find_mut(id) {
+            entry.color = color.map(str::to_owned);
+        }
+    }
+
     pub fn set_hidden(&mut self, id: u64, hidden: bool) {
         if let Some(entry) = self.find_mut(id) {
             entry.hidden = hidden;
@@ -514,6 +533,13 @@ impl Places {
     pub fn set_group_icon(&mut self, kind: Kind, icon: Option<&str>) {
         if let Some(group) = self.group_mut(kind) {
             group.icon = icon.map(str::to_owned);
+        }
+    }
+
+    /// Sets the color of the icon of a heading; `None` for the usual one.
+    pub fn set_group_color(&mut self, kind: Kind, color: Option<&str>) {
+        if let Some(group) = self.group_mut(kind) {
+            group.color = color.map(str::to_owned);
         }
     }
 

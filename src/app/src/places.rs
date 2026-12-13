@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use kit_app::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Ui, vec2};
 use kit_app::{t, tf};
-use kit_iconpicker::{IconPicker, Outcome};
+use kit_iconpicker::{IconPicker, Outcome, color_of};
 use kit_icons::{IconManager, paint_icon};
 use kit_volumes::{Kind as VolumeKind, Volume};
 use tablion_core::{Entry, Group, Kind, Places, PlacesStore, Target, UserDirs, folder_title};
@@ -49,8 +49,9 @@ enum Action {
     Toggle(Kind),
     Rename(u64, String),
     BeginRename(u64),
-    /// Open the dialog for the icon of an entry or a heading, with the one it has.
-    ChooseIcon(Picked, String),
+    /// Open the dialog for the icon of an entry or a heading, with the icon and the color
+    /// it has.
+    ChooseIcon(Picked, String, String),
     ResetIcon(Picked),
     Hide(u64),
     Show(u64),
@@ -78,6 +79,14 @@ enum Action {
 enum Picked {
     Entry(u64),
     Group(Kind),
+}
+
+/// The dialog for an icon while it is open.
+struct Picking {
+    of: Picked,
+    /// The icon it was opened with: choosing it again changes only the color.
+    icon: String,
+    picker: Box<IconPicker>,
 }
 
 struct Renaming {
@@ -109,7 +118,7 @@ pub struct Sidebar {
     /// Whether the list was drawn since [`Sidebar::keep_focus_if_drawn`] was called.
     drawn: bool,
     /// The entry or heading whose icon is being chosen.
-    picking: Option<(Picked, Box<IconPicker>)>,
+    picking: Option<Picking>,
     volumes: Vec<Volume>,
 }
 
@@ -207,19 +216,31 @@ impl Sidebar {
         }
     }
 
+    fn set_color(&mut self, of: Picked, color: Option<&str>) {
+        match of {
+            Picked::Entry(id) => self.places.set_color(id, color),
+            Picked::Group(kind) => self.places.set_group_color(kind, color),
+        }
+    }
+
     /// Draws the dialog for an icon, if it is open.
     pub fn overlay(&mut self, ctx: &egui::Context) {
-        let Some((of, mut picker)) = self.picking.take() else {
+        let Some(mut open) = self.picking.take() else {
             return;
         };
-        match picker.show(ctx) {
+        match open.picker.show(ctx) {
             Some(Outcome::Chosen(icon)) => {
-                let icon = Some(icon.as_str()).filter(|i| !i.is_empty());
-                self.set_icon(of, icon);
+                // The usual icon stays the usual one (a drive changes it with its kind).
+                if icon != open.icon {
+                    let icon = Some(icon.as_str()).filter(|i| !i.is_empty());
+                    self.set_icon(open.of, icon);
+                }
+                let color = Some(open.picker.chosen_color()).filter(|c| !c.is_empty());
+                self.set_color(open.of, color);
                 self.mark_changed();
             }
             Some(Outcome::Cancelled) => {}
-            None => self.picking = Some((of, picker)),
+            None => self.picking = Some(open),
         }
     }
 
@@ -416,7 +437,7 @@ impl Sidebar {
             ui,
             group.icon_name(),
             Rect::from_center_size(centre, vec2(ICON, ICON)),
-            color,
+            color_of(group.color.as_deref().unwrap_or_default(), color),
         );
         ui.painter().text(
             Pos2::new(rect.left() + INDENT + ICON + 8.0, rect.center().y),
@@ -451,10 +472,13 @@ impl Sidebar {
                 actions.push(Action::ChooseIcon(
                     Picked::Group(group.kind),
                     group.icon_name().to_owned(),
+                    group.color.clone().unwrap_or_default(),
                 ));
                 ui.close();
             }
-            if group.icon.is_some() && ui.button(t("places.icon_reset")).clicked() {
+            if (group.icon.is_some() || group.color.is_some())
+                && ui.button(t("places.icon_reset")).clicked()
+            {
                 actions.push(Action::ResetIcon(Picked::Group(group.kind)));
                 ui.close();
             }
@@ -664,7 +688,7 @@ impl Sidebar {
             ui,
             entry.icon_name(),
             Rect::from_center_size(centre, vec2(ICON, ICON)),
-            text_color,
+            color_of(entry.color.as_deref().unwrap_or_default(), text_color),
         );
         let text_left = rect.left() + INDENT + ICON + 8.0;
 
@@ -788,10 +812,13 @@ impl Sidebar {
                 actions.push(Action::ChooseIcon(
                     Picked::Entry(entry.id),
                     entry.icon_name().to_owned(),
+                    entry.color.clone().unwrap_or_default(),
                 ));
                 ui.close();
             }
-            if entry.icon.is_some() && ui.button(t("places.icon_reset")).clicked() {
+            if (entry.icon.is_some() || entry.color.is_some())
+                && ui.button(t("places.icon_reset")).clicked()
+            {
                 actions.push(Action::ResetIcon(Picked::Entry(entry.id)));
                 ui.close();
             }
@@ -992,14 +1019,20 @@ impl Sidebar {
                         changed = true;
                     }
                 }
-                Action::ChooseIcon(of, icon) => {
-                    let picker = IconPicker::new(icon)
+                Action::ChooseIcon(of, icon, color) => {
+                    let picker = IconPicker::new(icon.clone())
                         .own_folder("tablion")
+                        .with_color(color)
                         .reset_label(t("places.icon_reset"));
-                    self.picking = Some((of, Box::new(picker)));
+                    self.picking = Some(Picking {
+                        of,
+                        icon,
+                        picker: Box::new(picker),
+                    });
                 }
                 Action::ResetIcon(of) => {
                     self.set_icon(of, None);
+                    self.set_color(of, None);
                     changed = true;
                 }
                 Action::Hide(id) => {

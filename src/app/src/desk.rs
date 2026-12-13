@@ -74,6 +74,7 @@ enum Dialog {
         group: WorkspaceId,
         name: String,
         icon: String,
+        color: String,
         /// The dialog for choosing the icon, on top of this one.
         picker: Option<Box<IconPicker>>,
     },
@@ -991,6 +992,7 @@ impl Desk {
                         group: id,
                         name: g.name.clone(),
                         icon: g.icon.clone(),
+                        color: g.color.clone(),
                         picker: None,
                     });
                 }
@@ -1378,6 +1380,7 @@ impl Desk {
                 group,
                 mut name,
                 mut icon,
+                mut color,
                 mut picker,
             } => {
                 let mut answer = None;
@@ -1391,7 +1394,7 @@ impl Desk {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let hint = t("group.rename.choose_icon");
-                        if kit_iconpicker::icon_button(ui, &icon, hint).clicked() {
+                        if kit_iconpicker::icon_button_in(ui, &icon, &color, hint).clicked() {
                             choose = true;
                         }
                         let field = egui::TextEdit::singleline(&mut name)
@@ -1419,12 +1422,16 @@ impl Desk {
                 if choose {
                     let dialog = IconPicker::new(icon.clone())
                         .own_folder("tablion")
+                        .with_color(color.clone())
                         .reset_label(t("group.rename.no_icon"));
                     picker = Some(Box::new(dialog));
                 }
                 if let Some(mut open) = picker.take() {
                     match open.show(ctx) {
-                        Some(Outcome::Chosen(value)) => icon = value,
+                        Some(Outcome::Chosen(value)) => {
+                            icon = value;
+                            open.chosen_color().clone_into(&mut color);
+                        }
                         Some(Outcome::Cancelled) => {}
                         None => picker = Some(open),
                     }
@@ -1433,6 +1440,7 @@ impl Desk {
                     Some(true) => {
                         if !name.trim().is_empty() {
                             let _ = self.groups.rename_group(group, name.trim(), icon);
+                            let _ = self.groups.set_group_color(group, color);
                             self.clock.mark(Instant::now());
                         }
                         None
@@ -1442,6 +1450,7 @@ impl Desk {
                         group,
                         name,
                         icon,
+                        color,
                         picker,
                     }),
                 }

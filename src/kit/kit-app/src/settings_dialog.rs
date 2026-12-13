@@ -10,12 +10,14 @@ use kit_i18n::{language, lookup, t, tf};
 use kit_settings::{Kind, SettingDef, resolve_value, schema};
 use serde_json::Value;
 
-use crate::dialogs::{action_bar, dialog_header, modal, push_button_with_icon};
 use crate::fonts;
 use crate::frame::KitApp;
+use crate::modal::{action_bar, dialog_header, modal, push_button_with_icon};
 use crate::{Application, Context};
 
+/// The size of the dialog until the user gives it another one, and the smallest one.
 const SIZE: egui::Vec2 = egui::vec2(980.0, 640.0);
+const MIN_SIZE: egui::Vec2 = egui::vec2(820.0, 420.0);
 const LIST_WIDTH: f32 = 240.0;
 const LABEL_WIDTH: f32 = 230.0;
 const ROW_HEIGHT: f32 = 26.0;
@@ -263,11 +265,11 @@ impl<A: Application> KitApp<A> {
         ctx: &egui::Context,
         state: &mut SettingsState,
     ) -> bool {
-        let inset = egui::vec2(72.0, 72.0);
-        let size = SIZE.min(ctx.content_rect().size() - inset);
         let mut answer = None;
-        let response = modal(ctx, "kit_settings").show(ctx, |ui| {
-            ui.set_width(size.x);
+        let wanted = self.settings_size.unwrap_or(SIZE);
+        let dialog = modal(ctx, "kit_settings").resizable(wanted, MIN_SIZE);
+        let response = dialog.show(ctx, |ui| {
+            let size = ui.max_rect().size();
             if dialog_header(ui, t("command.app.settings").trim_end_matches('…')) {
                 answer = Some(SettingsAnswer::Cancel);
             }
@@ -298,6 +300,9 @@ impl<A: Application> KitApp<A> {
                 }
             });
         });
+        if let Some(size) = response.resized {
+            self.settings_size = Some(size);
+        }
         if response.should_close() {
             answer = answer.or(Some(SettingsAnswer::Cancel));
         }

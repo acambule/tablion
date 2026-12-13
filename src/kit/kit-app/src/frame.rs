@@ -19,7 +19,7 @@ use kit_shell::{
 };
 
 use crate::context::{Context, DOCUMENT, Request, file_of, file_tab};
-use crate::dialogs::Dialog;
+use crate::dialog_host::Dialog;
 use crate::fonts::Fonts;
 use crate::session::{AUTOSAVE_INTERVAL_DURATION, sanitize_geometry};
 use crate::settings::{load_user, write_setting};
@@ -211,6 +211,8 @@ pub struct KitApp<A: Application> {
     /// Text and tooltip of the status item for an open key sequence.
     pending_hint: Option<(String, String)>,
     pub(crate) dialog: Option<Dialog>,
+    /// The size the user gave the dialog of the settings.
+    pub(crate) settings_size: Option<egui::Vec2>,
     pub(crate) requests: Vec<Request>,
     pub(crate) store: Option<SessionStore>,
     /// The session as it was loaded or last saved, with what the kit does not manage.
@@ -354,6 +356,7 @@ impl<A: Application> KitApp<A> {
             keys: KeyDispatcher::default(),
             pending_hint: None,
             dialog: None,
+            settings_size: None,
             requests: Vec::new(),
             store,
             global: GlobalSession::default(),

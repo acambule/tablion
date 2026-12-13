@@ -4,6 +4,7 @@ use kit_app::egui::{
     self, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
+use crate::color::color_of;
 use crate::store::paint;
 
 /// The side of [`icon_button`].
@@ -15,6 +16,11 @@ const BADGE: f32 = 14.0;
 /// that it can be changed. Without an icon it shows a faint plus. `hint` is shown under the
 /// pointer and names the button. Open an [`IconPicker`](crate::IconPicker) when it is clicked.
 pub fn icon_button(ui: &mut Ui, value: &str, hint: &str) -> Response {
+    icon_button_in(ui, value, "", hint)
+}
+
+/// Like [`icon_button`], the icon in the color stored as `color` (see [`color_of`]).
+pub fn icon_button_in(ui: &mut Ui, value: &str, color: &str, hint: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ICON_BUTTON, ICON_BUTTON), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
     if ui.is_rect_visible(rect) {
@@ -40,7 +46,7 @@ pub fn icon_button(ui: &mut Ui, value: &str, hint: &str) -> Response {
                 visuals.weak_text_color(),
             );
         } else {
-            paint(ui, value, square, visuals.text_color());
+            paint(ui, value, square, color_of(color, visuals.text_color()));
         }
         // The pencil sits over the lower right corner, on its own round ground.
         let corner = pos2(rect.right() - 3.0, rect.bottom() - 3.0);

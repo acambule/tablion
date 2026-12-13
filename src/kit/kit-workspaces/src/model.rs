@@ -102,6 +102,9 @@ pub struct Workspace<T> {
     pub name: String,
     /// The name of an icon the application knows; empty for none.
     pub icon: String,
+    /// The color of the icon as `"#rrggbb"`; empty for the usual one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
     pub split: Split,
     /// The split the group had before it was last made one pane, for a switch back.
     pub last_split: Split,
@@ -117,6 +120,7 @@ impl<T> Workspace<T> {
             id,
             name,
             icon,
+            color: String::new(),
             split: Split::One,
             last_split: Split::Two,
             panes: (0..Slot::COUNT).map(|_| Pane::default()).collect(),

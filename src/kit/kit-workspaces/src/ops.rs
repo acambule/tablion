@@ -246,6 +246,17 @@ impl<T> Workspaces<T> {
         Ok(())
     }
 
+    /// Sets the color of the icon of a group; empty for the usual one.
+    pub fn set_group_color(
+        &mut self,
+        id: WorkspaceId,
+        color: impl Into<String>,
+    ) -> Result<(), WorkspaceError> {
+        let g = self.group_mut(id).ok_or(WorkspaceError::NoSuchGroup)?;
+        g.color = color.into();
+        Ok(())
+    }
+
     /// Shows a group.
     pub fn activate_group(&mut self, id: WorkspaceId) -> Result<(), WorkspaceError> {
         self.group(id).ok_or(WorkspaceError::NoSuchGroup)?;

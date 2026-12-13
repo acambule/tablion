@@ -10,6 +10,7 @@ use kit_app::egui::{
 };
 use kit_app::{action_bar, dialog_header, modal, push_button, t, tf};
 
+use crate::color::{color_of, color_row};
 use crate::source::{Entry, Listing, Query};
 use crate::store::{Store, paint};
 
@@ -53,6 +54,8 @@ pub struct IconPicker {
     packed: Arc<Vec<Entry>>,
     size: f32,
     reset: Option<String>,
+    /// The color chosen for the icon; `None` if no color is offered.
+    color: Option<String>,
     /// Only icons of packs can be chosen.
     packs_only: bool,
     browse: Option<Receiver<Option<PathBuf>>>,
@@ -84,6 +87,7 @@ impl IconPicker {
             packed: Arc::default(),
             size: 24.0,
             reset: None,
+            color: None,
             packs_only: false,
             browse: None,
             reveal: true,
@@ -109,6 +113,19 @@ impl IconPicker {
             self.pack = pack.into();
         }
         self
+    }
+
+    /// Also offers a color for the icon, with `color` chosen (empty for none). Read it with
+    /// [`chosen_color`](IconPicker::chosen_color) once the dialog gives [`Outcome::Chosen`].
+    #[must_use]
+    pub fn with_color(mut self, color: impl Into<String>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+
+    /// The chosen color as `"#rrggbb"`; empty for none.
+    pub fn chosen_color(&self) -> &str {
+        self.color.as_deref().unwrap_or_default()
     }
 
     /// Adds a button that chooses no icon, with this label.
@@ -147,13 +164,18 @@ impl IconPicker {
             ui.add_space(4.0);
             self.value_row(ui, listing.as_deref());
             ui.add_space(4.0);
+            if let Some(color) = &mut self.color {
+                color_row(ui, color);
+                ui.add_space(4.0);
+            }
             let search = egui::TextEdit::singleline(&mut self.search)
                 .hint_text(t("iconpicker.search"))
                 .desired_width(f32::INFINITY);
             ui.add(search);
             ui.add_space(4.0);
             self.tab_row(ui, listing.as_deref());
-            let height = GRID_HEIGHT.min(room.y - 250.0).max(120.0);
+            let taken = if self.color.is_some() { 280.0 } else { 250.0 };
+            let height = GRID_HEIGHT.min(room.y - taken).max(120.0);
             if self.grid(ui, listing.as_ref(), height) {
                 outcome = Some(Outcome::Chosen(self.value.clone()));
             }
@@ -186,7 +208,7 @@ impl IconPicker {
     fn value_row(&mut self, ui: &mut Ui, listing: Option<&Listing>) {
         ui.horizontal(|ui| {
             let (preview, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-            let color = ui.visuals().text_color();
+            let color = color_of(self.chosen_color(), ui.visuals().text_color());
             paint(ui, &self.value, preview.shrink(4.0), color);
             if self.packs_only {
                 // Nothing to type or to browse for: the grid is the only way.
@@ -489,7 +511,7 @@ impl IconPicker {
             ui.painter()
                 .rect_filled(inner, round, visuals.widgets.hovered.weak_bg_fill);
         }
-        let color = visuals.text_color();
+        let color = color_of(self.chosen_color(), visuals.text_color());
         let square = Rect::from_center_size(rect.center(), vec2(self.size, self.size));
         paint(ui, &entry.value, square, color);
     }

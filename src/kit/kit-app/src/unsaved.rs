@@ -1,12 +1,11 @@
 //! Unsaved changes: before a tab or the window with such changes is closed, the user is asked.
+//! Here is what is asked about and what an answer does.
 
 use eframe::egui;
-use kit_i18n::{t, tf};
 use kit_layout::PanelId;
 
 use crate::Application;
 use crate::context::Context;
-use crate::dialogs::Dialog;
 use crate::frame::KitApp;
 
 /// The answer to the question about unsaved changes.
@@ -26,53 +25,13 @@ pub(crate) struct Question {
 }
 
 impl<A: Application> KitApp<A> {
-    /// What the open question is about, if there is one.
-    pub fn asks_about_unsaved(&self) -> Option<&[PanelId]> {
-        match &self.dialog {
-            Some(Dialog::Unsaved(question)) => Some(&question.ids),
-            _ => None,
-        }
-    }
-
-    /// Asks before closing these tabs; further tabs join a question that is already open.
-    pub(crate) fn ask_before_closing(&mut self, id: PanelId) {
-        match &mut self.dialog {
-            Some(Dialog::Unsaved(question)) => {
-                if !question.ids.contains(&id) {
-                    question.ids.push(id);
-                }
-            }
-            _ => {
-                self.dialog = Some(Dialog::Unsaved(Question {
-                    ids: vec![id],
-                    quit: false,
-                }));
-            }
-        }
-    }
-
-    /// Keeps the window open and asks if it is to be closed while something is unsaved.
-    pub(crate) fn guard_window_close(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) || self.quit_confirmed {
-            return;
-        }
-        let ids = self.app.unsaved();
-        if ids.is_empty() {
-            return;
-        }
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        self.dialog = Some(Dialog::Unsaved(Question { ids, quit: true }));
-    }
-
-    /// Answers the open question, as its buttons do.
-    pub fn answer_unsaved(&mut self, answer: Answer, ctx: &egui::Context) {
-        match self.dialog.take() {
-            Some(Dialog::Unsaved(question)) => self.resolve(question, answer, ctx),
-            other => self.dialog = other,
-        }
-    }
-
-    fn resolve(&mut self, question: Question, answer: Answer, ctx: &egui::Context) {
+    /// Does what the answer to `question` asks for.
+    pub(crate) fn resolve_unsaved(
+        &mut self,
+        question: Question,
+        answer: Answer,
+        ctx: &egui::Context,
+    ) {
         if answer == Answer::Cancel {
             return;
         }
@@ -106,52 +65,6 @@ impl<A: Application> KitApp<A> {
         if question.quit {
             self.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-    }
-
-    pub(crate) fn unsaved_dialog(&mut self, question: Question, ctx: &egui::Context) {
-        let names: Vec<String> = question.ids.iter().map(|id| self.title_of(id)).collect();
-        let mut answer = None;
-        let response = crate::dialogs::modal(ctx, "kit_unsaved").show(ctx, |ui| {
-            ui.set_width(460.0);
-            if crate::dialogs::dialog_header(ui, t("unsaved.title")) {
-                answer = Some(Answer::Cancel);
-            }
-            let text = if question.quit {
-                t("unsaved.before_quit")
-            } else {
-                t("unsaved.before_close")
-            };
-            ui.label(text);
-            egui::ScrollArea::vertical()
-                .max_height(200.0)
-                .show(ui, |ui| {
-                    for name in &names {
-                        ui.label(tf("unsaved.entry", &[("name", name)]));
-                    }
-                });
-            crate::dialogs::action_bar(ui, |ui| {
-                // From right to left.
-                for (key, value) in [
-                    ("unsaved.cancel", Answer::Cancel),
-                    ("unsaved.discard", Answer::Discard),
-                    ("unsaved.save", Answer::Save),
-                ] {
-                    if ui.add(crate::dialogs::push_button(t(key))).clicked() {
-                        answer = Some(value);
-                    }
-                }
-            });
-        });
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-            answer = answer.or(Some(Answer::Save));
-        }
-        if response.should_close() {
-            answer = answer.or(Some(Answer::Cancel));
-        }
-        match answer {
-            Some(answer) => self.resolve(question, answer, ctx),
-            None => self.dialog = Some(Dialog::Unsaved(question)),
         }
     }
 }

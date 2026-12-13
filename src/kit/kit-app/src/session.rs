@@ -76,6 +76,13 @@ impl<A: Application> KitApp<A> {
         if let Some(v) = ui.status_bar {
             self.status_visible = v;
         }
+        // The dialog keeps it within its limits and the window.
+        if let Some((width, height)) = ui.settings_size
+            && width.is_finite()
+            && height.is_finite()
+        {
+            self.settings_size = Some(egui::vec2(width, height));
+        }
         self.restore_modules(&ui.modules);
         if let Some(state) = ui.modules.get(APP_STATE) {
             self.app.restore_state(state);
@@ -91,7 +98,7 @@ impl<A: Application> KitApp<A> {
             sidebar_width: Some(self.primary.width),
             sidebar_view: self.primary.view.clone(),
             status_bar: Some(self.status_visible),
-            settings_size: None,
+            settings_size: self.settings_size.map(|size| (size.x, size.y)),
             // What a module remembered stays, also while the application runs without it.
             modules: {
                 let mut states = self.global.ui.modules.clone();

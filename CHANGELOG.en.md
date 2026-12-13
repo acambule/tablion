@@ -2,6 +2,11 @@
 
 One section per version, the newest first. Tablion shows this file under "About → Changelog"; the German text is in `CHANGELOG.md`.
 
+## 1.0.1 – 2026-12-13
+
+- Icons of tab groups and in the sidebar can be given a color.
+- The settings window can be resized at its lower right corner; the size is remembered.
+
 ## 1.0.0 – 2026-12-12
 
 Tablion has been rewritten in Rust. The main points:
@@ -28,6 +33,7 @@ Tablion has been rewritten in Rust. The main points:
 
 - Clipboard and drag and drop from and to other programs on Wayland.
 - "Open with", properties, default file manager.
+- The RPM replaces the package of the Python version (`tablion-file-manager`).
 - Mount, unmount and eject drives.
 
 ### Interface

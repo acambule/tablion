@@ -506,11 +506,23 @@ fn the_application_can_add_a_page_to_the_settings_and_a_text_to_about() {
     kit.execute("app.settings", &ctx);
     testing::frame(&mut kit, &ctx);
     assert_eq!(drawn.get().0, 0, "the page is drawn once it is chosen");
-    if let Some(crate::dialogs::Dialog::Settings(state)) = &mut kit.dialog {
+    if let Some(crate::dialog_host::Dialog::Settings(state)) = &mut kit.dialog {
         state.group = Some("tools");
     }
     testing::frame(&mut kit, &ctx);
     assert_eq!(drawn.get().0, 1);
+}
+
+#[test]
+fn the_size_of_the_settings_dialog_is_kept_in_the_session() {
+    let (mut app, _) = kit(Paths::default());
+    assert_eq!(app.snapshot().ui.settings_size, None);
+    app.settings_size = Some(egui::vec2(900.0, 700.0));
+    let saved = app.snapshot().ui;
+    assert_eq!(saved.settings_size, Some((900.0, 700.0)));
+    let (mut next, _) = kit(Paths::default());
+    next.restore_ui(&saved);
+    assert_eq!(next.settings_size, Some(egui::vec2(900.0, 700.0)));
 }
 
 #[test]

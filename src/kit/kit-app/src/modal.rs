@@ -1,18 +1,14 @@
-//! The dialogs every application has: settings, keyboard shortcuts and "about".
+//! The building blocks of every dialog: the window over a dimmed frame (which the user can
+//! resize, if wanted), the title row, the action bar and the buttons. Nothing here knows a
+//! particular dialog; the dialogs use it, and so do crates and applications of their own.
 
 use eframe::egui;
-use kit_i18n::{t, tf};
+use kit_i18n::t;
 
-use crate::frame::KitApp;
-use crate::settings_dialog::SettingsState;
-use crate::unsaved::Question;
-use crate::{Application, Context};
-
-const SIZE: egui::Vec2 = egui::vec2(760.0, 460.0);
-/// The "about" dialog of an application with its own content may be taller.
-const ABOUT_HEIGHT: f32 = 640.0;
 /// The space between the edge of a dialog and its content.
-const PADDING: i8 = 16;
+pub(crate) const PADDING: i8 = 16;
+/// The space a resizable dialog keeps from the edges of the window.
+const WINDOW_GAP: f32 = 36.0;
 
 /// The height of a [`push_button`].
 const HEIGHT: f32 = 32.0;
@@ -191,27 +187,110 @@ pub fn action_bar<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) ->
 /// is lost by a stray click.
 pub fn modal(ctx: &egui::Context, id: &'static str) -> Modal {
     let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(PADDING);
-    Modal(egui::Modal::new(egui::Id::new(id)).frame(frame))
+    let id = egui::Id::new(id);
+    Modal {
+        id,
+        inner: egui::Modal::new(id).frame(frame),
+        size: None,
+    }
 }
 
 /// See [`modal`].
-pub struct Modal(egui::Modal);
+pub struct Modal {
+    id: egui::Id,
+    inner: egui::Modal,
+    /// The wanted and the smallest size of a dialog the user can resize.
+    size: Option<(egui::Vec2, egui::Vec2)>,
+}
 
 impl Modal {
+    /// Gives the dialog a size the user can change with a grip in its lower right corner:
+    /// `size` is the one wanted, `min` the smallest the grip allows. In a small window the
+    /// dialog is smaller than both. The content reads its size from `ui.max_rect()`.
+    ///
+    /// The dialog does not remember anything: a change is reported in
+    /// [`ModalResponse::resized`], to be given as `size` from the next frame on.
+    #[must_use]
+    pub fn resizable(mut self, size: egui::Vec2, min: egui::Vec2) -> Self {
+        self.size = Some((size, min));
+        self
+    }
+
     /// Draws the dialog over a dimmed window.
     pub fn show<T>(
         self,
         ctx: &egui::Context,
         content: impl FnOnce(&mut egui::Ui) -> T,
     ) -> ModalResponse<T> {
-        let shown = self.0.show(ctx, content);
+        let Self { id, inner, size } = self;
+        let mut resized = None;
+        let shown = inner.show(ctx, |ui| {
+            let Some((wanted, min)) = size else {
+                return content(ui);
+            };
+            let room = room(ui.ctx(), 2.0 * WINDOW_GAP);
+            let size = wanted.max(min).min(room);
+            ui.set_width(size.x);
+            ui.set_height(size.y);
+            let result = content(ui);
+            resized = resize_grip(ui, id, size, min.min(room), room);
+            result
+        });
         ModalResponse {
             inner: shown.inner,
             is_top_modal: shown.is_top_modal,
             any_popup_open: shown.any_popup_open,
             response: shown.response,
+            resized,
         }
     }
+}
+
+/// The size there is for a dialog that keeps `gap` in total from the edges of the window.
+pub(crate) fn room(ctx: &egui::Context, gap: f32) -> egui::Vec2 {
+    ctx.content_rect().size() - egui::vec2(gap, gap)
+}
+
+/// The grip in the padding at the lower right corner; the new size while it is dragged.
+fn resize_grip(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    size: egui::Vec2,
+    min: egui::Vec2,
+    max: egui::Vec2,
+) -> Option<egui::Vec2> {
+    let padding = f32::from(PADDING);
+    let place = egui::Rect::from_min_size(ui.min_rect().max, egui::vec2(padding, padding));
+    let grip = ui.interact(place, id.with("resize"), egui::Sense::drag());
+    let visuals = ui.style().interact(&grip);
+    let stroke = egui::Stroke::new(1.0, visuals.fg_stroke.color);
+    let corner = place.max - egui::vec2(3.0, 3.0);
+    for length in [4.0, 8.0, 12.0] {
+        let ends = [
+            corner - egui::vec2(length, 0.0),
+            corner - egui::vec2(0.0, length),
+        ];
+        ui.painter().line_segment(ends, stroke);
+    }
+    if grip.hovered() || grip.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+    }
+    let start_id = id.with("resize_start");
+    if grip.drag_started() {
+        ui.data_mut(|data| data.insert_temp(start_id, size));
+    }
+    if !grip.dragged() {
+        return None;
+    }
+    let start: egui::Vec2 = ui.data(|data| data.get_temp(start_id))?;
+    let (from, to) = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
+    // The dialog stays in the middle, so it grows on both sides: twice the way of the pointer
+    // keeps the corner under it.
+    let new = (start + 2.0 * (to? - from?)).max(min).min(max);
+    (new != size).then(|| {
+        ui.ctx().request_repaint();
+        new
+    })
 }
 
 /// What became of a dialog in this frame.
@@ -222,6 +301,8 @@ pub struct ModalResponse<T> {
     pub is_top_modal: bool,
     any_popup_open: bool,
     response: egui::Response,
+    /// The size the user has just given a [resizable](Modal::resizable) dialog.
+    pub resized: Option<egui::Vec2>,
 }
 
 impl<T> ModalResponse<T> {
@@ -235,142 +316,6 @@ impl<T> ModalResponse<T> {
                 .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         };
         self.response.should_close() || (self.is_top_modal && !self.any_popup_open && escape())
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum Dialog {
-    Settings(Box<SettingsState>),
-    Shortcuts,
-    About,
-    Unsaved(Question),
-}
-
-impl Dialog {
-    pub fn settings() -> Self {
-        Dialog::Settings(Box::default())
-    }
-}
-
-impl<A: Application> KitApp<A> {
-    pub(crate) fn show_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.dialog.take() else {
-            return;
-        };
-        if let Dialog::Unsaved(question) = dialog {
-            self.unsaved_dialog(question, ctx);
-            return;
-        }
-        if let Dialog::Settings(state) = &mut dialog {
-            if self.settings_dialog(ctx, state) {
-                self.dialog = Some(dialog);
-            }
-            return;
-        }
-        let title = match &dialog {
-            Dialog::Shortcuts => t("command.app.showShortcuts"),
-            Dialog::About => t("about.title"),
-            Dialog::Settings(_) | Dialog::Unsaved(_) => return,
-        };
-        let mut close = false;
-        let about = matches!(dialog, Dialog::About);
-        let inset = 40.0 + 2.0 * f32::from(PADDING);
-        let room = ctx.content_rect().size() - egui::vec2(inset, inset);
-        let mut size = SIZE.min(room);
-        if about {
-            size.y = ABOUT_HEIGHT.min(room.y);
-        }
-        let response = modal(ctx, "kit_dialog").show(ctx, |ui| {
-            ui.set_width(size.x);
-            ui.set_max_height(size.y);
-            close = dialog_header(ui, title.trim_end_matches('…'));
-            let body = (size.y - 112.0).max(80.0);
-            match &dialog {
-                Dialog::Shortcuts => self.shortcuts_body(ui, body),
-                Dialog::About => {
-                    egui::ScrollArea::vertical()
-                        .max_height(body)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| self.about_body(ui));
-                }
-                Dialog::Settings(_) | Dialog::Unsaved(_) => {}
-            }
-            action_bar(ui, |ui| {
-                close |= ui.add(push_button(t("common.close"))).clicked();
-                if about {
-                    self.about_actions(ui);
-                }
-            });
-        });
-        if !close && !response.should_close() {
-            self.dialog = Some(dialog);
-        }
-    }
-
-    fn about_actions(&mut self, ui: &mut egui::Ui) {
-        let mut cx = Context {
-            queue: &mut self.queue,
-            message: &mut self.message,
-            user: &self.user,
-            requests: &mut self.requests,
-            folder: self.folder.as_deref(),
-            keymap: self.keymap,
-            registry: &self.registry,
-            burger: &self.burger,
-        };
-        self.app.about_actions(ui, &mut cx);
-    }
-
-    /// What the application draws, or else name, version and the notes of the kit.
-    fn about_body(&mut self, ui: &mut egui::Ui) {
-        let mut cx = Context {
-            queue: &mut self.queue,
-            message: &mut self.message,
-            user: &self.user,
-            requests: &mut self.requests,
-            folder: self.folder.as_deref(),
-            keymap: self.keymap,
-            registry: &self.registry,
-            burger: &self.burger,
-        };
-        if self.app.about_dialog(ui, &mut cx) {
-            return;
-        }
-        ui.label(egui::RichText::new(self.identity.name).size(24.0).strong());
-        ui.label(tf("welcome.version", &[("version", self.identity.version)]));
-        ui.add_space(12.0);
-        ui.label(t("about.thirdParty"));
-        ui.label(t("about.icons"));
-        ui.label(t("about.fonts"));
-        ui.add_space(12.0);
-        self.app.about_ui(ui, &mut cx);
-    }
-
-    fn shortcuts_body(&self, ui: &mut egui::Ui, height: f32) {
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("kit_shortcuts")
-                    .striped(true)
-                    .num_columns(2)
-                    .min_col_width(300.0)
-                    .show(ui, |ui| {
-                        for def in self.registry.all() {
-                            let keys: Vec<String> = self
-                                .keymap
-                                .bindings_for(def.id)
-                                .map(|b| b.keys().text())
-                                .collect();
-                            if keys.is_empty() {
-                                continue;
-                            }
-                            ui.label(def.title());
-                            ui.label(keys.join(", "));
-                            ui.end_row();
-                        }
-                    });
-            });
     }
 }
 
@@ -465,5 +410,80 @@ mod modal_tests {
             modifiers: Default::default(),
         };
         assert!(frame(&ctx, vec![escape]));
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+    use eframe::egui::{Context, Event, PointerButton, Pos2, RawInput, Rect, Vec2, pos2, vec2};
+
+    const MIN: Vec2 = vec2(200.0, 100.0);
+
+    /// One frame of a resizable dialog; its size is kept in `size`. Where the content is.
+    fn frame(ctx: &Context, size: &mut Vec2, events: Vec<Event>) -> Rect {
+        let mut content = Rect::NOTHING;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let shown = modal(ui.ctx(), "dialog")
+                .resizable(*size, MIN)
+                .show(ui.ctx(), |ui| content = ui.max_rect());
+            if let Some(new) = shown.resized {
+                *size = new;
+            }
+        })
+        .textures_delta
+        .clear();
+        content
+    }
+
+    /// Drags the grip by `way` and gives the size afterwards.
+    fn dragged(way: Vec2) -> Vec2 {
+        let ctx = Context::default();
+        let mut size = vec2(400.0, 300.0);
+        let mut content = Rect::NOTHING;
+        for _ in 0..3 {
+            content = frame(&ctx, &mut size, vec![]);
+        }
+        assert_eq!(content.size(), size);
+        let grip = content.max + Vec2::splat(f32::from(PADDING) / 2.0);
+        let button = |pos: Pos2, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&ctx, &mut size, vec![Event::PointerMoved(grip)]);
+        frame(&ctx, &mut size, vec![button(grip, true)]);
+        for part in [0.5, 1.0] {
+            frame(
+                &ctx,
+                &mut size,
+                vec![Event::PointerMoved(grip + part * way)],
+            );
+        }
+        frame(&ctx, &mut size, vec![button(grip + way, false)]);
+        for _ in 0..2 {
+            content = frame(&ctx, &mut size, vec![]);
+        }
+        assert_eq!(content.size(), size);
+        assert!(
+            (content.center() - pos2(500.0, 400.0)).length() < 2.0,
+            "{content:?}"
+        );
+        size
+    }
+
+    #[test]
+    fn the_grip_makes_a_dialog_larger_and_smaller_within_its_limits() {
+        assert_eq!(dragged(vec2(50.0, 20.0)), vec2(500.0, 340.0));
+        assert_eq!(dragged(vec2(-50.0, -20.0)), vec2(300.0, 260.0));
+        assert_eq!(dragged(vec2(-400.0, -400.0)), MIN);
+        let largest = vec2(1000.0, 800.0) - Vec2::splat(2.0 * WINDOW_GAP);
+        assert_eq!(dragged(vec2(900.0, 900.0)), largest);
     }
 }

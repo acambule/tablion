@@ -261,6 +261,25 @@ fn the_icon_of_a_heading_is_saved_only_when_the_user_chose_one() {
 }
 
 #[test]
+fn a_color_is_saved_only_when_the_user_chose_one() {
+    let mut places = Places::default();
+    let plain = places.to_json();
+    let home = places.groups()[0].entries[0].id;
+    places.set_color(home, Some("#3b8eea"));
+    places.set_group_color(Kind::Drives, Some("#e5534b"));
+    let back = Places::from_json(&places.to_json()).unwrap();
+    assert_eq!(
+        back.groups()[0].entries[0].color.as_deref(),
+        Some("#3b8eea")
+    );
+    let drives = back.groups().iter().find(|g| g.kind == Kind::Drives);
+    assert_eq!(drives.and_then(|g| g.color.as_deref()), Some("#e5534b"));
+    places.set_color(home, None);
+    places.set_group_color(Kind::Drives, None);
+    assert_eq!(places.to_json(), plain);
+}
+
+#[test]
 fn a_sidebar_from_before_the_remote_group_gets_it_in_front_of_the_drives() {
     let old = r#"{ "version": 1, "groups": [
         { "kind": "places", "expanded": true, "entries": [] },

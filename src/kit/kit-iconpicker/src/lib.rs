@@ -5,15 +5,19 @@
 //! application or `"pack:icon"` of a pack (see [`kit_icons`]), the name of an icon of the current
 //! theme, or the path of a picture file (SVG or PNG). [`paint`] draws any of them.
 //!
+//! An icon can have a color of its own, see [`IconPicker::with_color`] and [`color_of`].
+//!
 //! [`IconPicker`] is the dialog. Nothing is read on the window thread: a thread of its own lists
 //! the themes and loads the pictures.
 
+mod color;
 mod field;
 mod picker;
 mod source;
 mod store;
 
-pub use field::{ICON_BUTTON, icon_button};
+pub use color::color_of;
+pub use field::{ICON_BUTTON, icon_button, icon_button_in};
 pub use picker::{IconPicker, Outcome};
 pub use store::paint;
 

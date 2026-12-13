@@ -426,7 +426,8 @@ impl WorkspacesView {
             if has_icon {
                 let icon =
                     Rect::from_center_size(pos2(text_x + 8.0, chip.center().y), vec2(16.0, 16.0));
-                host.paint_group_icon(ui, &g.icon, icon, color);
+                let own = Color32::from_hex(&g.color).unwrap_or(color);
+                host.paint_group_icon(ui, &g.icon, icon, own);
                 text_x += 20.0;
             }
             painter.galley(
@@ -1171,7 +1172,8 @@ fn tab_menu<T>(
                     let left = response.rect.left() + ui.spacing().button_padding.x;
                     let center = pos2(left + 8.0, response.rect.center().y);
                     let rect = Rect::from_center_size(center, vec2(16.0, 16.0));
-                    host.paint_group_icon(ui, &g.icon, rect, ui.visuals().text_color());
+                    let color = Color32::from_hex(&g.color).unwrap_or(ui.visuals().text_color());
+                    host.paint_group_icon(ui, &g.icon, rect, color);
                 }
                 if response.clicked() {
                     chosen.set(Some(TabAction::MoveToGroup(g.id)));
