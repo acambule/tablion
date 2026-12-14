@@ -153,6 +153,8 @@ const KEYS: &str = r#"[
   { "key": "ctrl+c",    "command": "file.copy",      "when": "filesFocus" },
   { "key": "ctrl+x",    "command": "file.cut",       "when": "filesFocus" },
   { "key": "ctrl+v",    "command": "file.paste",     "when": "filesFocus" },
+  { "key": "ctrl+insert",  "command": "file.copy",  "when": "filesFocus" },
+  { "key": "shift+insert", "command": "file.paste", "when": "filesFocus" },
   { "key": "ctrl+d",    "command": "file.duplicate", "when": "filesFocus" },
   { "key": "ctrl+shift+n", "command": "file.newFolder" },
   { "key": "ctrl+shift+c", "command": "file.copyPath", "when": "filesFocus" },

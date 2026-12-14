@@ -10,8 +10,10 @@
 //!   again (as text, as clipboard action or as a shortcut of their own).
 //! * Ctrl+C, X and V arrive from the window system as clipboard events without a key press.
 //!   They count as the strokes, so that they can be bound like any other.
+//! * Ctrl+Insert and Shift+Insert copy and paste in text fields, as Ctrl+C and Ctrl+V do.
+//!   egui-winit knows them only on Windows.
 
-use egui::{Event, Key, Modifiers};
+use egui::{Event, Key, Modifiers, ViewportCommand};
 use kit_keymap::{Chord, Context, Keymap};
 use kit_layout::{Container, DockLayout};
 
@@ -54,6 +56,25 @@ pub fn key_context(layout: &DockLayout, text_input: bool) -> Context {
 
 fn is_clipboard_chord(c: &Chord) -> bool {
     c.ctrl && !c.alt && !c.shift && matches!(c.key, Key::C | Key::X | Key::V)
+}
+
+/// What a key press asks of the text field that has the keyboard, if it is one of the Insert
+/// strokes.
+fn insert_clipboard(event: &Event) -> Option<ViewportCommand> {
+    let Event::Key {
+        key: Key::Insert,
+        pressed: true,
+        modifiers: m,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    match (m.command || m.ctrl, m.shift, m.alt) {
+        (true, false, false) => Some(ViewportCommand::RequestCopy),
+        (false, true, false) => Some(ViewportCommand::RequestPaste),
+        _ => None,
+    }
 }
 
 /// Remembers the first stroke of a sequence between frames.
@@ -106,6 +127,8 @@ impl KeyDispatcher {
         ctx: &Context,
     ) -> Vec<KeyEvent> {
         let mut found = Vec::new();
+        let typing = egui_ctx.text_edit_focused();
+        let mut requests = Vec::new();
         egui_ctx.input_mut(|input| {
             if self.pending.is_some() && input.pointer.any_pressed() {
                 self.cancel();
@@ -167,8 +190,23 @@ impl KeyDispatcher {
                 Event::Copy | Event::Cut | Event::Paste(_) => !clipboard,
                 _ => true,
             });
+            // A binding has had its say; what is left of these strokes is for the text field.
+            if typing {
+                kept.retain(|e| match insert_clipboard(e) {
+                    Some(request) => {
+                        requests.push(request);
+                        false
+                    }
+                    None => true,
+                });
+            }
             input.events = kept;
         });
+        // The answer arrives as a copy or paste event of the next frame.
+        for request in requests {
+            egui_ctx.send_viewport_cmd(request);
+            egui_ctx.request_repaint();
+        }
         found
     }
 }

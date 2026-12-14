@@ -1,4 +1,6 @@
-use egui::{Context as EguiContext, Event, Key, Modifiers, PointerButton, RawInput, pos2};
+use egui::{
+    Context as EguiContext, Event, Key, Modifiers, PointerButton, RawInput, ViewportCommand, pos2,
+};
 use kit_keymap::{Chord, Keymap};
 use kit_layout::{Container, DockLayout, PanelId, PanelKind};
 
@@ -311,4 +313,64 @@ fn clipboard_events_in_a_text_field_stay_with_the_field() {
     let (found, left) = run(&plain());
     assert_eq!(found, [KeyEvent::Command("files.copy".into())]);
     assert!(left.is_empty());
+}
+
+/// Runs a frame with a text field or nothing that has the keyboard, and the dispatcher at its
+/// start; returns what was asked of the window and the events the widgets still see.
+fn insert_frame(text_field: bool, modifiers: Modifiers) -> (Vec<ViewportCommand>, usize) {
+    let ctx = EguiContext::default();
+    let (map, mut d) = (keymap(), KeyDispatcher::default());
+    let mut text = String::new();
+    let draw = |ui: &mut egui::Ui, text: &mut String| {
+        if text_field {
+            ui.text_edit_singleline(text).request_focus();
+        }
+    };
+    // The field gets the focus in a first frame.
+    let mut first = ctx.run_ui(RawInput::default(), |ui| draw(ui, &mut text));
+    first.textures_delta.clear();
+    let mut left = 0;
+    let input = RawInput {
+        events: vec![key(Key::Insert, true, false, modifiers)],
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        d.process(ui.ctx(), &map, &plain());
+        left = ui.input(|i| i.events.len());
+        draw(ui, &mut text);
+    });
+    output.textures_delta.clear();
+    let asked = output
+        .viewport_output
+        .values()
+        .flat_map(|v| v.commands.iter())
+        .filter(|c| {
+            matches!(
+                c,
+                ViewportCommand::RequestCopy | ViewportCommand::RequestPaste
+            )
+        })
+        .cloned()
+        .collect();
+    (asked, left)
+}
+
+#[test]
+fn the_insert_strokes_copy_and_paste_in_a_text_field() {
+    assert_eq!(
+        insert_frame(true, Modifiers::COMMAND),
+        (vec![ViewportCommand::RequestCopy], 0)
+    );
+    assert_eq!(
+        insert_frame(true, Modifiers::SHIFT),
+        (vec![ViewportCommand::RequestPaste], 0)
+    );
+    // Insert alone is no clipboard stroke.
+    assert_eq!(insert_frame(true, Modifiers::NONE), (vec![], 1));
+}
+
+#[test]
+fn the_insert_strokes_are_left_alone_without_a_text_field() {
+    assert_eq!(insert_frame(false, Modifiers::COMMAND), (vec![], 1));
+    assert_eq!(insert_frame(false, Modifiers::SHIFT), (vec![], 1));
 }

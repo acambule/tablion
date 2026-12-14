@@ -2,6 +2,10 @@
 
 Je Version ein Abschnitt, die neueste oben. Diese Datei wird in Tablion unter „Info → Changelog“ angezeigt; die englische Fassung steht in `CHANGELOG.en.md`.
 
+## 1.0.2 – 14.12.2026
+
+- Kopieren und Einfügen in der Dateiliste und in Textfeldern (Pfadleiste, Umbenennen, Suche) auch mit Strg+Einfg und Umschalt+Einfg.
+
 ## 1.0.1 – 13.12.2026
 
 - Icons von Tab-Gruppen und in der Seitenleiste lassen sich einfärben.

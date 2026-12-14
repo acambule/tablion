@@ -2,6 +2,10 @@
 
 One section per version, the newest first. Tablion shows this file under "About → Changelog"; the German text is in `CHANGELOG.md`.
 
+## 1.0.2 – 2026-12-14
+
+- Copy and paste in the file list and in text fields (path bar, renaming, search) also with Ctrl+Insert and Shift+Insert.
+
 ## 1.0.1 – 2026-12-13
 
 - Icons of tab groups and in the sidebar can be given a color.
