@@ -22,6 +22,15 @@
       "command": "clippy",
       "args": ["--workspace", "--all-targets", "--", "-D", "warnings"],
       "options": { "cwd": "${workspaceFolder}/src" }
+    },
+    {
+      "label": "Sweep dist",
+      "type": "shell",
+      "command": "cargo xtask sweep",
+      "options": { "cwd": "${workspaceFolder}/src" },
+      "presentation": { "reveal": "silent", "close": true },
+      "runOptions": { "runOn": "folderOpen" },
+      "problemMatcher": []
     }
   ]
 }

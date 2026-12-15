@@ -15,6 +15,7 @@
 
 mod library;
 mod licenses;
+mod sweep;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,7 +27,8 @@ const USAGE: &str = "usage:
   cargo xtask kit add <crate>... [--library <folder>]
   cargo xtask kit update [<crate>...] [--force] [--library <folder>]
   cargo xtask kit remove <crate>... [--force]
-  cargo xtask licenses";
+  cargo xtask licenses
+  cargo xtask sweep [--dry-run]";
 
 /// What is never copied into a new project.
 const SKIP: &[&str] = &["dist", "target", ".git", library::PLACE];
@@ -86,6 +88,7 @@ fn run(root: &Path, args: &[String]) -> Result<String, String> {
         }
         Some("kit") => library::run(root, &args[1..]),
         Some("licenses") => licenses::run(root, &args[1..]),
+        Some("sweep") => sweep::run(root, &args[1..]),
         _ => Err(USAGE.to_owned()),
     }
 }
